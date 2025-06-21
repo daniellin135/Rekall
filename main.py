@@ -1,0 +1,90 @@
+from face_detection.camera import get_camera_stream
+from face_detection.detection_mtcnn import FaceDetector
+from face_detection.recognition import FaceEmbedder
+from face_detection.matcher import match_embedding, cosine_similarity
+from face_detection.utils import load_known_faces, save_known_faces
+import numpy as np
+import cv2
+
+# Global state, stored as: 
+"""
+known_faces = {
+    "user_0": [embedding1, embedding2, ...],
+    "user_1": [embedding1, ...]
+}
+"""
+known_faces = load_known_faces()
+
+def run_face_loop():
+    pending_emb = None
+
+    # Set up face detector and embedder
+    stream = get_camera_stream()
+    detector = FaceDetector()
+    embedder = FaceEmbedder()
+
+    while True:
+        ret, frame = stream.read()
+        if not ret:
+            break
+
+        faces = detector.detect(frame)
+        # Iterate through bounding boxes for faces in current frame
+        for box in faces:
+            x1, y1, x2, y2 = map(int, box)
+            if x1 >= x2 or y1 >= y2:
+                continue
+
+            # Crop the face in the frame for embedding
+            crop = frame[y1:y2, x1:x2]
+            if crop.size == 0:
+                continue
+
+            # Get the embedding of the cropped face and store it in pending_emb for the option to enroll it
+            emb = embedder.get_embedding(crop)
+            pending_emb = emb
+            name = match_embedding(emb, known_faces) # Try to match face to any saved faces
+
+            # Automatic new view registration
+            # If face is recognized, but the embedding is slightly different (different angles), add it to list for future identification
+            if name and name != "Unknown":
+                best_match = max(known_faces[name], key=lambda e: cosine_similarity(emb, e)) # Get the saved embedding that is the closest match to the current embedding
+                similarity = cosine_similarity(emb, best_match)
+                # Add embedding if it's a new view of the same person, but not completely mismatched
+                if similarity < 0.85 and similarity > 0.6:
+                    known_faces[name].append(emb)
+                    save_known_faces(known_faces)
+                    print(f"Added new angle for {name}")
+
+            # Draw a green box and label around the detected face
+            cv2.rectangle(frame, (x1, y1), (x2, y2), (0, 255, 0), 2)
+            cv2.putText(frame, name, (x1, y1 - 10), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 255, 0), 2)
+
+        cv2.imshow("Rekall Face Detection", frame)
+        key = cv2.waitKey(10) & 0xFF
+
+        # Keyboard input: q to quit, e to enroll
+        if key == ord('q'):
+            break
+        elif key == ord('e') and pending_emb is not None:
+            # Try to match to existing person, otherwise create entry for new id
+            name = match_embedding(pending_emb, known_faces)
+            if name != "Unknown":
+                # Add new view to existing person
+                known_faces[name].append(pending_emb)
+                print(f"Added new view to: {name}")
+            else:
+                # Enroll as new person with next ID
+                existing_ids = [int(k.split("_")[1]) for k in known_faces if k.startswith("user_")]
+                next_id = max(existing_ids, default=-1) + 1
+                name = f"user_{next_id}"
+                known_faces[name] = [pending_emb]
+                print(f"Enrolled new person as: {name}")
+
+    # Clean up
+    stream.release()
+    cv2.destroyAllWindows()
+
+
+if __name__ == "__main__":
+    run_face_loop()
