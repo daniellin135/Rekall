@@ -1,4 +1,3 @@
-# preprocess_text.py
 # Preprocess transcribed text (remove puncutation and noise, etc)
 
 import string

@@ -1,41 +1,55 @@
-# extract_entities.py
-# Extract PERSON, DATE, ORG, GPE, and EVENT entities
-
+from __future__ import annotations
+from typing import Dict, Any, List
 import spacy
-from spacy.tokens import Span
-from spacy.matcher import DependencyMatcher
-from spacy.pipeline import EntityRuler
+from spacy.matcher import Matcher
 
 nlp = spacy.load("en_core_web_sm", disable=["textcat"])
 
-ruler = EntityRuler(nlp, overwrite_ents=False)
-ruler.add_patterns([
-    {"label": "TASK", "pattern": [{"LEMMA": {"IN": ["submit", "finish", "send", "email", "write", "call", "review"]}}, {"POS": {"IN": ["NOUN", "PROPN"]}, "OP": "+"}]},
-])
-nlp.add_pipe(ruler, before="ner")
+matcher = Matcher(nlp.vocab)
+matcher.add(
+    "NAME_INTRO",
+    [
+        [{"LOWER": "my"}, {"LOWER": "name"}, {"LOWER": "is"}, {"ENT_TYPE": "PERSON"}],
+        [{"LOWER": {"IN": ["i","i’m","im","i'm"]}}, {"LEMMA": "be"}, {"ENT_TYPE": "PERSON"}],
+    ],
+)
+matcher.add(
+    "REL_INTRO",
+    [
+        [{"LOWER": {"IN": ["i","i’m","im","i'm"]}}, {"LEMMA": "be"}, {"LOWER": "your"},
+         {"POS": "NOUN", "OP": "+"}],
+    ],
+)
 
-matcher = DependencyMatcher(nlp.vocab)
+TASK_VERBS = {"submit","finish","send","email","write","call","review"}
 
-matcher.add("SELF_FACT", [[
-    {"RIGHT_ID": "self", "RIGHT_ATTRS": {"LOWER": {"IN": ["i", "me", "my"]}}},
-    {"LEFT_ID": "self", "REL_OP": ">", "RIGHT_ID": "verb", "RIGHT_ATTRS": {"POS": "VERB"}},
-    {"LEFT_ID": "verb", "REL_OP": ">", "RIGHT_ID": "thing", "RIGHT_ATTRS": {"ENT_TYPE": {"IN": ["TASK", "EVENT"]}}}
-]])
+def _extract_tasks(doc) -> List[Dict[str, str]]:
+    tasks = []
+    for tok in doc:
+        if tok.lemma_ in TASK_VERBS and tok.dep_ == "ROOT":
+            obj = next((c for c in tok.children if c.dep_ in ("dobj","attr","pobj")), None)
+            if obj:
+                tasks.append({"verb": tok.lemma_, "action": obj.text})
+    return tasks
 
 def extract_entities(text):
     doc = nlp(text)
-    facts = []
+    out = {}
 
-    for match_id, (self_i, verb_i, thing_i) in matcher(doc):
-        sentence = doc[self_i].sent
-        dates = [ent.text for ent in sentence.ents if ent.label_ == "DATE"]
-        places = [ent.text for ent in sentence.ents if ent.label_ == "GPE"]
+    # identity
+    for m_id, start, end in matcher(doc):
+        label = nlp.vocab.strings[m_id]
+        span  = doc[start:end]
+        if label == "NAME_INTRO":
+            for ent in span.ents:
+                if ent.label_ == "PERSON":
+                    out.setdefault("identity", {})["name"] = ent.text
+        elif label == "REL_INTRO":
+            out.setdefault("identity", {})["relationship"] = span[-1].text
 
-        facts.append({
-            "who": "speaker",
-            "action": doc[thing_i].text,
-            "verb": doc[verb_i].lemma_,
-            "date": dates[0] if dates else None,
-            "place": places[0] if places else None
-        })
-    return facts
+    # tasks
+    tasks = _extract_tasks(doc)
+    if tasks:
+        out["tasks"] = tasks
+
+    return out
