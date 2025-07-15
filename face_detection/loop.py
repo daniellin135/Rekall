@@ -5,16 +5,19 @@ from face_detection.matcher import match_embedding, cosine_similarity, is_consis
 from face_detection.utils  import enroll_embedding, get_all_person_ids, _index, get_person_indices, send_user_id, send_enroll_prompt
 import cv2
 
-UNKNOWN_THRESHOLD = 10  # Must be unknown for 5 frames in a row
+UNKNOWN_THRESHOLD = 10  # Must be unknown for X frames in a row
 PROCESS_EVERY = 3 # Process one every N frames
+MISSING_THRESHOLD = 10  # Must be no face for X frames in a row
 
 # Pending enrollment embedding (set when prompting unknown face)
 pending_enroll_emb = None
+enroll_prompt_sent = False
+consecutive_unknown_count = 0
 
 def receive_enroll_response(confirm: bool):
     # From AR overlay module when user clicks 'Yes' or 'No' on enroll prompt.
     # If confirmed, enroll the previously pending embedding.
-    global pending_enroll_emb
+    global pending_enroll_emb, enroll_prompt_sent, consecutive_unknown_count
     if confirm and pending_enroll_emb is not None:
         # Generate next user ID
         all_ids = get_all_person_ids()
@@ -26,15 +29,17 @@ def receive_enroll_response(confirm: bool):
     else:
         print("[receive_enroll_response] Enrollment canceled or no pending user.")
     pending_enroll_emb = None
+    enroll_prompt_sent = False
+    consecutive_unknown_count = 0
 
 
 
 def run_face_loop():
     pending_emb = None
     pending_unknown = False
-    consecutive_unknown_count = 0
     frame_id = 0
     last_sent_user = None  # Track last ID sent
+    missing_user_count = 0 # Counter for frames without known user
 
     # Set up face detector and embedder
     stream = get_camera_stream(1)
@@ -54,6 +59,8 @@ def run_face_loop():
         faces = detector.detect(frame)
         if faces: 
             names_seen = []
+            missing_user_count = 0 # Reset missing_user_count when any face seen
+
             # TODO: if no faces in frame, there could be a document?
             # Iterate through bounding boxes for faces in current frame
             for box in faces:
@@ -77,7 +84,14 @@ def run_face_loop():
                     last_sent_user = name
 
                 if name == "Unknown":
+                    global consecutive_unknown_count
                     similarity_to_prev = cosine_similarity(emb, pending_emb) if pending_emb is not None else 0
+                    # print(f"similaritt to prev : {similarity_to_prev}")
+                    if similarity_to_prev < 0.5:
+                        # Completely new face, reset prev_emb
+                        pending_emb = emb
+                        consecutive_unknown_count = 1
+                    
                     if pending_emb is None or similarity_to_prev > 0.6:
                         consecutive_unknown_count += 1
                         pending_emb = emb
@@ -88,9 +102,11 @@ def run_face_loop():
                         # pending_emb = emb
                         names_seen.append(name)
 
-                        global pending_enroll_emb
+                        global pending_enroll_emb, enroll_prompt_sent
                         pending_enroll_emb = pending_emb
-                        send_enroll_prompt()
+                        if not enroll_prompt_sent:
+                            send_enroll_prompt()
+                            enroll_prompt_sent = True
 
                         if name != last_sent_user:
                             last_sent_user = "Unknown"
@@ -104,6 +120,7 @@ def run_face_loop():
                     pending_emb = None
                     pending_unknown = False
                     names_seen.append(name)
+                    enroll_prompt_sent = False
 
                     # Automatic new view registration
                     # If face is recognized, but the embedding is slightly different (different angles), add it to list for future identification
@@ -125,13 +142,18 @@ def run_face_loop():
                     cv2.rectangle(frame, (x1, y1), (x2, y2), (0, 255, 0), 2)
                     cv2.putText(frame, name, (x1, y1 - 10), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 255, 0), 2)
 
+
+            if last_sent_user is not None and (last_sent_user not in names_seen):
+                missing_user_count += 1
+
             # If face of last context session is not visible anymore, send -1 to remove notes - this is the case when there's no faces in view 
-            if last_sent_user is not None and last_sent_user not in names_seen:
-                # print(f"last sent: {last_sent_user}, names_seen: {names_seen}")
+            if missing_user_count >= MISSING_THRESHOLD and last_sent_user is not None:
                 send_user_id(-1)
                 last_sent_user = None
+                missing_user_count = 0
         else:
-            print("TODO: check for docs and process")
+            # print("TODO: check for docs and process")
+            doc = 0
 
         cv2.imshow("Rekall Face Detection", frame)
         key = cv2.waitKey(10) & 0xFF
