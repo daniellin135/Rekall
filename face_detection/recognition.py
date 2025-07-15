@@ -13,4 +13,7 @@ class FaceEmbedder:
         img = cv2.resize(face_img, (112, 112)).astype(np.float32)    # MobileFaceNet expects input images of size 112x112 pixels
         img = (img - 127.5) / 128.0    # Scale pixel values from [0,255] to approx [-1,1]
         img = np.transpose(img, (2, 0, 1))[None] # Reorder dimensions 
-        return self.session.run(None, {self.input_name: img})[0][0] # Send image to model, get output emebedding vector
+        emb = self.session.run(None, {self.input_name: img})[0][0] # Run inference using the model, get output emebedding vector
+        emb = emb / np.linalg.norm(emb)  # L2 normalization
+        return emb
+        # return self.session.run(None, {self.input_name: img})[0][0] # Send image to model, get output emebedding vector

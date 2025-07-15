@@ -1,7 +1,7 @@
 from face_detection.camera import get_camera_stream
 from face_detection.detection_mtcnn import FaceDetector
 from face_detection.recognition import FaceEmbedder
-from face_detection.matcher import match_embedding, cosine_similarity
+from face_detection.matcher import match_embedding, cosine_similarity, is_consistent
 from face_detection.utils import load_known_faces, save_known_faces
 import numpy as np
 import cv2
@@ -14,13 +14,15 @@ known_faces = {
 }
 """
 known_faces = load_known_faces()
+UNKNOWN_THRESHOLD = 5  # Must be unknown for 5 frames in a row
 
 def run_face_loop():
     pending_emb = None
     pending_unknown = False
+    consecutive_unknown_count = 0
 
     # Set up face detector and embedder
-    stream = get_camera_stream()
+    stream = get_camera_stream(1)
     detector = FaceDetector()
     embedder = FaceEmbedder()
 
@@ -46,20 +48,35 @@ def run_face_loop():
             name = match_embedding(emb, known_faces) # Try to match face to any saved faces
 
             if name == "Unknown":
+                # pending_emb = emb
+                # pending_unknown = True
+                # print("Unknown face detected, press e to enroll:")
+                # cv2.rectangle(frame, (x1, y1), (x2, y2), (0, 255, 255), 2)
+                # cv2.putText(frame, "Unknown", (x1, y1 - 10), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 255, 255), 2)
+                similarity_to_prev = cosine_similarity(emb, pending_emb) if pending_emb is not None else 0
+                if pending_emb is None or similarity_to_prev > 0.9:
+                    consecutive_unknown_count += 1
+                else:
+                    consecutive_unknown_count = 1  # New unknown face
                 pending_emb = emb
                 pending_unknown = True
-                # TODO: only display prompt if unknown person is in view for a specific amount of time 
-                print("Unknown face detected, press e to enroll:")
-                cv2.rectangle(frame, (x1, y1), (x2, y2), (0, 255, 255), 2)
-                cv2.putText(frame, "Unknown", (x1, y1 - 10), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 255, 255), 2)
+
+                if consecutive_unknown_count >= UNKNOWN_THRESHOLD:
+                    print(f"Unknown face detected for {UNKNOWN_THRESHOLD} frames. Press 'e' to enroll:")
+                    cv2.rectangle(frame, (x1, y1), (x2, y2), (0, 255, 255), 2)
+                    cv2.putText(frame, "Unknown", (x1, y1 - 10), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 255, 255), 2)
             else:
+                consecutive_unknown_count = 0
+                pending_emb = None
                 # Automatic new view registration
                 # If face is recognized, but the embedding is slightly different (different angles), add it to list for future identification
                 pending_unknown = False
                 best_match = max(known_faces[name], key=lambda e: cosine_similarity(emb, e)) # Get the saved embedding that is the closest match to the current embedding
                 similarity = cosine_similarity(emb, best_match)
+
                 # Add embedding if it's a new view of the same person, but not completely mismatched
-                if 0.6 < similarity < 0.85:
+                if 0.75 < similarity < 0.85 and is_consistent(emb, known_faces[name]):
+                # if 0.7 < similarity < 0.85:
                     known_faces[name].append(emb)
                     save_known_faces(known_faces)
                     print(f"Added new angle for {name}")
