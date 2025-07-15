@@ -1,11 +1,11 @@
 from __future__ import print_function
 import os.path
-from datetime import datetime, timedelta
-import pytz  # Make sure this is installed
+from datetime import datetime, timezone
 from google.auth.transport.requests import Request
 from google.oauth2.credentials import Credentials
 from google_auth_oauthlib.flow import InstalledAppFlow
 from googleapiclient.discovery import build
+from dateutil.parser import isoparse
 
 SCOPES = ['https://www.googleapis.com/auth/calendar.events']
 
@@ -26,40 +26,38 @@ def get_calendar_service():
         with open('token.json', 'w') as token:
             token.write(creds.to_json())
 
-    return build('calendar', 'v3', credentials=creds)
+    service = build('calendar', 'v3', credentials=creds)
+    return service
 
 def create_calendar_event(summary, description, start_time, end_time):
     service = get_calendar_service()
 
-    # Need timezones
-    local_tz = pytz.timezone("America/Toronto")
+    # Ensure datetime objects are timezone-aware (UTC)
     if start_time.tzinfo is None:
-        start_time = local_tz.localize(start_time)
+        start_time = start_time.replace(tzinfo=timezone.utc)
     if end_time.tzinfo is None:
-        end_time = local_tz.localize(end_time)
+        end_time = end_time.replace(tzinfo=timezone.utc)
 
-    time_min = start_time.isoformat()
-    time_max = end_time.isoformat()
+    events_result = service.events().list(
+        calendarId='primary',
+        timeMin=start_time.isoformat(),
+        timeMax=end_time.isoformat(),
+        singleEvents=True
+    ).execute()
+    events = events_result.get('items', [])
 
-    # Check duplicate events 
-    try:
-        existing_events = service.events().list(
-            calendarId='primary',
-            timeMin=time_min,
-            timeMax=time_max,
-            singleEvents=True,
-            orderBy='startTime'
-        ).execute()
+    for event in events:
+        event_start = event['start'].get('dateTime')
+        event_end = event['end'].get('dateTime')
+        if event.get('summary') == summary and event_start and event_end:
+            # Parse event times to datetime objects
+            event_start_dt = isoparse(event_start)
+            event_end_dt = isoparse(event_end)
+            if event_start_dt == start_time and event_end_dt == end_time:
+                is_duplicate = True
+                print("Duplicate event detected. No new event created.")
+                return  # <-- This prevents further execution
 
-        for item in existing_events.get('items', []):
-            if item.get('summary') == summary:
-                print("Duplicate found. Skipping event creation.")
-                return False
-    except Exception as e:
-        print(f"Error while checking for duplicates: {e}")
-        return False
-
-    # No dupe, create event
     event = {
         'summary': summary,
         'description': description,
@@ -72,3 +70,6 @@ def create_calendar_event(summary, description, start_time, end_time):
             'timeZone': 'America/Toronto',
         }
     }
+
+    event = service.events().insert(calendarId='primary', body=event).execute()
+    print(f"Event created: {event.get('htmlLink')}")

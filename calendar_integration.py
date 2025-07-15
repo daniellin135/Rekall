@@ -53,9 +53,6 @@ class EventQueue:
                     end_time=event.end_time
                 )
                 confirmed.append(event)
-                print("Event added.")
-            else:
-                print("Skipped.")
         self.queue.clear()
         return confirmed
 
