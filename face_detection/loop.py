@@ -2,24 +2,39 @@ from face_detection.camera import get_camera_stream
 from face_detection.detection_mtcnn import FaceDetector
 from face_detection.recognition import FaceEmbedder
 from face_detection.matcher import match_embedding, cosine_similarity, is_consistent
-from face_detection.utils import load_known_faces, save_known_faces
-import numpy as np
+from face_detection.utils  import enroll_embedding, get_all_person_ids, _index, get_person_indices, send_user_id, send_enroll_prompt
 import cv2
 
-# Global state, stored as: 
-"""
-known_faces = {
-    "user_0": [embedding1, embedding2, ...],
-    "user_1": [embedding1, ...]
-}
-"""
-known_faces = load_known_faces()
-UNKNOWN_THRESHOLD = 5  # Must be unknown for 5 frames in a row
+UNKNOWN_THRESHOLD = 10  # Must be unknown for 5 frames in a row
+PROCESS_EVERY = 3 # Process one every N frames
+
+# Pending enrollment embedding (set when prompting unknown face)
+pending_enroll_emb = None
+
+def receive_enroll_response(confirm: bool):
+    # From AR overlay module when user clicks 'Yes' or 'No' on enroll prompt.
+    # If confirmed, enroll the previously pending embedding.
+    global pending_enroll_emb
+    if confirm and pending_enroll_emb is not None:
+        # Generate next user ID
+        all_ids = get_all_person_ids()
+        nums = [int(pid.split('_')[1]) for pid in all_ids if pid.startswith('user_')]
+        next_id = max(nums, default=-1) + 1
+        name = f"user_{next_id}"
+        enroll_embedding(name, pending_enroll_emb)
+        print(f"[receive_enroll_response] Enrolled pending user as: {name}")
+    else:
+        print("[receive_enroll_response] Enrollment canceled or no pending user.")
+    pending_enroll_emb = None
+
+
 
 def run_face_loop():
     pending_emb = None
     pending_unknown = False
     consecutive_unknown_count = 0
+    frame_id = 0
+    last_sent_user = None  # Track last ID sent
 
     # Set up face detector and embedder
     stream = get_camera_stream(1)
@@ -31,59 +46,92 @@ def run_face_loop():
         if not ret:
             break
 
+        frame_id += 1
+        # Only process 1/N of the frames
+        if frame_id % PROCESS_EVERY != 0:
+            continue
+
         faces = detector.detect(frame)
-        # Iterate through bounding boxes for faces in current frame
-        for box in faces:
-            x1, y1, x2, y2 = map(int, box)
-            if x1 >= x2 or y1 >= y2:
-                continue
+        if faces: 
+            names_seen = []
+            # TODO: if no faces in frame, there could be a document?
+            # Iterate through bounding boxes for faces in current frame
+            for box in faces:
+                x1, y1, x2, y2 = map(int, box)
+                if x1 >= x2 or y1 >= y2:
+                    continue
 
-            # Crop the face in the frame for embedding
-            crop = frame[y1:y2, x1:x2]
-            if crop.size == 0:
-                continue
+                # Crop the face in the frame for embedding
+                crop = frame[y1:y2, x1:x2]
+                if crop.size == 0:
+                    continue
 
-            # Get the embedding of the cropped face and store it in pending_emb for the option to enroll it
-            emb = embedder.get_embedding(crop)
-            name = match_embedding(emb, known_faces) # Try to match face to any saved faces
+                # Get the embedding of the cropped face and store it in pending_emb for the option to enroll it
+                emb = embedder.get_embedding(crop)
+                name = match_embedding(emb) # Try to match face to any saved faces
 
-            if name == "Unknown":
-                # pending_emb = emb
-                # pending_unknown = True
-                # print("Unknown face detected, press e to enroll:")
-                # cv2.rectangle(frame, (x1, y1), (x2, y2), (0, 255, 255), 2)
-                # cv2.putText(frame, "Unknown", (x1, y1 - 10), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 255, 255), 2)
-                similarity_to_prev = cosine_similarity(emb, pending_emb) if pending_emb is not None else 0
-                if pending_emb is None or similarity_to_prev > 0.9:
-                    consecutive_unknown_count += 1
+                # New face, start new contetx session
+                if name != "Unknown" and name != last_sent_user:
+                    user_num = int(name.split('_')[1])
+                    send_user_id(user_num) # Send new user for a new context session
+                    last_sent_user = name
+
+                if name == "Unknown":
+                    similarity_to_prev = cosine_similarity(emb, pending_emb) if pending_emb is not None else 0
+                    if pending_emb is None or similarity_to_prev > 0.6:
+                        consecutive_unknown_count += 1
+                        pending_emb = emb
+
+                    pending_unknown = True
+
+                    if consecutive_unknown_count >= UNKNOWN_THRESHOLD:
+                        # pending_emb = emb
+                        names_seen.append(name)
+
+                        global pending_enroll_emb
+                        pending_enroll_emb = pending_emb
+                        send_enroll_prompt()
+
+                        if name != last_sent_user:
+                            last_sent_user = "Unknown"
+                            send_user_id(-1) # Notify context engine that user no longer visible
+
+                        # print(f"Unknown face detected for {UNKNOWN_THRESHOLD} frames. Press 'e' to enroll:")
+                        cv2.rectangle(frame, (x1, y1), (x2, y2), (0, 255, 255), 2)
+                        cv2.putText(frame, "Unknown", (x1, y1 - 10), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 255, 255), 2)
                 else:
-                    consecutive_unknown_count = 1  # New unknown face
-                pending_emb = emb
-                pending_unknown = True
+                    consecutive_unknown_count = 0
+                    pending_emb = None
+                    pending_unknown = False
+                    names_seen.append(name)
 
-                if consecutive_unknown_count >= UNKNOWN_THRESHOLD:
-                    print(f"Unknown face detected for {UNKNOWN_THRESHOLD} frames. Press 'e' to enroll:")
-                    cv2.rectangle(frame, (x1, y1), (x2, y2), (0, 255, 255), 2)
-                    cv2.putText(frame, "Unknown", (x1, y1 - 10), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 255, 255), 2)
-            else:
-                consecutive_unknown_count = 0
-                pending_emb = None
-                # Automatic new view registration
-                # If face is recognized, but the embedding is slightly different (different angles), add it to list for future identification
-                pending_unknown = False
-                best_match = max(known_faces[name], key=lambda e: cosine_similarity(emb, e)) # Get the saved embedding that is the closest match to the current embedding
-                similarity = cosine_similarity(emb, best_match)
+                    # Automatic new view registration
+                    # If face is recognized, but the embedding is slightly different (different angles), add it to list for future identification
+                    idxs = get_person_indices(name)
+                    if idxs:
+                        # Get the embeddings from the indices
+                        ref_embs = _index.get_items(idxs)  # shape=(len(idxs), DIM)
 
-                # Add embedding if it's a new view of the same person, but not completely mismatched
-                if 0.75 < similarity < 0.85 and is_consistent(emb, known_faces[name]):
-                # if 0.7 < similarity < 0.85:
-                    known_faces[name].append(emb)
-                    save_known_faces(known_faces)
-                    print(f"Added new angle for {name}")
+                        # Get the saved embedding/similarity that is the closest match to the current embedding
+                        sims = [cosine_similarity(emb, ref) for ref in ref_embs]
+                        max_sim = max(sims)
 
-                # Draw a green box and label around the detected face
-                cv2.rectangle(frame, (x1, y1), (x2, y2), (0, 255, 0), 2)
-                cv2.putText(frame, name, (x1, y1 - 10), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 255, 0), 2)
+                        # Add embedding if it's a new view of the same person, but not completely mismatched
+                        if 0.7 < max_sim < 0.85 and is_consistent(emb, ref_embs):
+                            enroll_embedding(name, emb)
+                            print(f"Added new angle for {name}")
+
+                    # Draw a green box and label around the detected face
+                    cv2.rectangle(frame, (x1, y1), (x2, y2), (0, 255, 0), 2)
+                    cv2.putText(frame, name, (x1, y1 - 10), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 255, 0), 2)
+
+            # If face of last context session is not visible anymore, send -1 to remove notes - this is the case when there's no faces in view 
+            if last_sent_user is not None and last_sent_user not in names_seen:
+                # print(f"last sent: {last_sent_user}, names_seen: {names_seen}")
+                send_user_id(-1)
+                last_sent_user = None
+        else:
+            print("TODO: check for docs and process")
 
         cv2.imshow("Rekall Face Detection", frame)
         key = cv2.waitKey(10) & 0xFF
@@ -93,12 +141,13 @@ def run_face_loop():
             break
         elif key == ord('e') and pending_unknown and pending_emb is not None:
             # Enroll as new person with next ID
-            existing_ids = [int(k.split("_")[1]) for k in known_faces if k.startswith("user_")]
-            next_id = max(existing_ids, default=-1) + 1
-            name = f"user_{next_id}"
-            known_faces[name] = [pending_emb]
-            save_known_faces(known_faces)
-            print(f"Enrolled new person as: {name}")
+            # all_ids = get_all_person_ids() # e.g. ["user_0","user_1",…]
+            # nums = [int(pid.split("_")[1]) for pid in all_ids if pid.startswith("user_")]
+            # next_id = max(nums, default=-1) + 1
+            # name = f"user_{next_id}"
+            # enroll_embedding(name, pending_emb)
+            # print(f"Enrolled new person as: {name}")
+            receive_enroll_response(True) # TODO: if this func returns true, then we enroll (enter this if statement) this should be called before this if statement
             pending_unknown = False
             pending_emb = None
 
