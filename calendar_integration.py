@@ -2,6 +2,7 @@ import uuid
 from datetime import datetime, timedelta
 import parsedatetime
 import re
+from google_calendar import create_calendar_event
 
 class CalendarEvent:
     def __init__(self, title, description, start_time, end_time, person_id):
@@ -15,7 +16,7 @@ class CalendarEvent:
     def __repr__(self):
         return f"Event({self.title} @ {self.start_time} - {self.end_time})"
 
-#Temp event queue
+# Temporary event queue
 class EventQueue:
     def __init__(self):
         self.queue = []
@@ -35,8 +36,26 @@ class EventQueue:
                 return True
         return False
 
-    def confirm_events(self):
-        confirmed = self.queue.copy()
+    def confirm_and_push_events(self):
+        confirmed = []
+        for event in self.queue:
+            print("\n--- Confirm Event ---")
+            print(f"Title: {event.title}")
+            print(f"Start: {event.start_time}")
+            print(f"End:   {event.end_time}")
+            print(f"Description: {event.description}")
+            choice = input("Add this event to Google Calendar? (y/n): ").strip().lower()
+            if choice == 'y':
+                create_calendar_event(
+                    summary=event.title,
+                    description=event.description,
+                    start_time=event.start_time,
+                    end_time=event.end_time
+                )
+                confirmed.append(event)
+                print("Event added.")
+            else:
+                print("Skipped.")
         self.queue.clear()
         return confirmed
 
@@ -52,7 +71,10 @@ def extract_event_from_text(text, person_id):
     now = datetime.now()
 
     # Detect time range like "2 to 5 PM"
-    time_range_match = re.search(r'(\d{1,2}(?::\d{2})?)\s*(?:am|pm)?\s*(?:to|-)\s*(\d{1,2}(?::\d{2})?\s*(am|pm))', text, re.IGNORECASE)
+    time_range_match = re.search(
+        r'(\d{1,2}(?::\d{2})?)\s*(?:am|pm)?\s*(?:to|-)\s*(\d{1,2}(?::\d{2})?\s*(am|pm))',
+        text, re.IGNORECASE
+    )
     if time_range_match:
         start_phrase = time_range_match.group(1)
         end_phrase = time_range_match.group(2)
@@ -82,7 +104,7 @@ def extract_event_from_text(text, person_id):
 
     return CalendarEvent(title, description, start_dt, end_dt, person_id)
 
-#Test
+# Example usage
 if __name__ == "__main__":
     queue = EventQueue()
     person_id = uuid.uuid4()
@@ -92,7 +114,7 @@ if __name__ == "__main__":
         "Schedule a 2-hour meeting tomorrow at 3 PM.",
         "Book a 90-minute call in 3 hours.",
         "Let's meet at 10 AM on July 5th.",
-        "We should grab coffee sometime.",  # no keyword
+        "We should grab coffee sometime."  # no keyword
     ]
 
     for line in conversation:
@@ -104,6 +126,4 @@ if __name__ == "__main__":
             print(f"No event found in: \"{line}\"")
 
     print("\nConfirming Events...")
-    confirmed = queue.confirm_events()
-    for evt in confirmed:
-        print(f"Added to calendar: {evt}")
+    confirmed = queue.confirm_and_push_events()
