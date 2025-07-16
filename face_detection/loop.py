@@ -42,7 +42,7 @@ def run_face_loop():
     missing_user_count = 0 # Counter for frames without known user
 
     # Set up face detector and embedder
-    stream = get_camera_stream(1)
+    stream = get_camera_stream(0)
     detector = FaceDetector()
     embedder = FaceEmbedder()
 
