@@ -158,3 +158,26 @@ with open("calendar_events.json", "w") as f:
     json.dump(output, f, indent=2)
 
 print("\n✅ \033[1mSaved structured data to 'calendar_events.json'\033[0m")
+
+from calendar_integration import extract_event_from_text, EventQueue
+import uuid
+
+# Step 1: Create event queue
+queue = EventQueue()
+person_id = uuid.uuid4()
+
+# Step 2: Feed structured events into your calendar logic
+for ev in structured_events:
+    full_text = ev['description']  # your extracted sentence
+    event = extract_event_from_text(full_text, person_id)
+    if event:
+        success = queue.add_event(event)
+        print(f"🟢 Queued: {event}" if success else f"🟡 Skipped (duplicate/overlap): {event}")
+    else:
+        print(f"🔴 No datetime found in: \"{full_text}\"")
+
+# Step 3: Push confirmed events to calendar
+print("\n📤 Confirming and pushing events to Google Calendar...")
+confirmed = queue.confirm_and_push_events()
+print(f"\n✅ {len(confirmed)} event(s) successfully created.")
+
