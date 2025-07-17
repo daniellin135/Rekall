@@ -3,9 +3,10 @@ from face_detection.detection_mtcnn import FaceDetector
 from face_detection.recognition import FaceEmbedder
 from face_detection.matcher import match_embedding, cosine_similarity, is_consistent
 from face_detection.utils  import enroll_embedding, get_all_person_ids, _index, get_person_indices, send_user_id, send_enroll_prompt
+from face_detection.document_pipeline import DocumentProcessor
 import cv2
 
-UNKNOWN_THRESHOLD = 10  # Must be unknown for X frames in a row
+UNKNOWN_THRESHOLD = 8  # Must be unknown for X frames in a row
 PROCESS_EVERY = 3 # Process one every N frames
 MISSING_THRESHOLD = 10  # Must be no face for X frames in a row
 
@@ -42,9 +43,10 @@ def run_face_loop():
     missing_user_count = 0 # Counter for frames without known user
 
     # Set up face detector and embedder
-    stream = get_camera_stream()
+    stream = get_camera_stream(1)
     detector = FaceDetector()
     embedder = FaceEmbedder()
+    doc_processor = DocumentProcessor()
 
     while True:
         ret, frame = stream.read()
@@ -134,7 +136,7 @@ def run_face_loop():
                         max_sim = max(sims)
 
                         # Add embedding if it's a new view of the same person, but not completely mismatched
-                        if 0.7 < max_sim < 0.85 and is_consistent(emb, ref_embs):
+                        if 0.65 < max_sim < 0.85 and is_consistent(emb, ref_embs):
                             enroll_embedding(name, emb)
                             print(f"Added new angle for {name}")
 
@@ -143,19 +145,31 @@ def run_face_loop():
                     cv2.putText(frame, name, (x1, y1 - 10), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 255, 0), 2)
 
 
-            if last_sent_user is not None and (last_sent_user not in names_seen):
-                missing_user_count += 1
+            # if last_sent_user is not None and (last_sent_user not in names_seen):
+            #     missing_user_count += 1
 
-            # If face of last context session is not visible anymore, send -1 to remove notes - this is the case when there's no faces in view 
-            if missing_user_count >= MISSING_THRESHOLD and last_sent_user is not None:
+            # # If face of last context session is not visible anymore, send -1 to remove notes - this is the case when there's no faces in view 
+            # if missing_user_count >= MISSING_THRESHOLD and last_sent_user is not None:
+            #     send_user_id(-1)
+            #     last_sent_user = None
+            #     missing_user_count = 0
+        else:
+            # TODO:
+            # no faces → try document pipeline
+            result = doc_processor.process_document_pipeline(frame)
+            if result and result["text"]:
+                print("📄 OCR Text:", result["text"])
+                print("🗓️ Structured events:", result["structured_events"])
+                print("❓ Questions:", result["questions"])
+                # optionally: fire QA or calendar reminders here…
+
+            missing_user_count += 1
+            if missing_user_count >= MISSING_THRESHOLD and last_sent_user:
                 send_user_id(-1)
                 last_sent_user = None
                 missing_user_count = 0
-        else:
-            # print("TODO: check for docs and process")
-            doc = 0
 
-        cv2.imshow("Rekall Face Detection", frame)
+        cv2.imshow("Rekall View", frame)
         key = cv2.waitKey(10) & 0xFF
 
         # Keyboard input: q to quit, e to enroll
