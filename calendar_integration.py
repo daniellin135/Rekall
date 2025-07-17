@@ -1,7 +1,6 @@
 import uuid
 from datetime import datetime, timedelta
 import parsedatetime
-import re
 from google_calendar import create_calendar_event
 
 class CalendarEvent:
@@ -16,7 +15,6 @@ class CalendarEvent:
     def __repr__(self):
         return f"Event({self.title} @ {self.start_time} - {self.end_time})"
 
-# Temporary event queue
 class EventQueue:
     def __init__(self):
         self.queue = []
@@ -58,46 +56,25 @@ class EventQueue:
 
 def extract_event_from_text(text, person_id):
     print(f"Analyzing: {text}")
-    keywords = ['meet', 'call', 'appointment', 'schedule']
-    if not any(keyword in text.lower() for keyword in keywords):
-        return None
 
-    title = "Meeting"
-    description = text
     cal = parsedatetime.Calendar(version=parsedatetime.VERSION_CONTEXT_STYLE)
     now = datetime.now()
 
-    # Detect time range like "2 to 5 PM"
-    time_range_match = re.search(
-        r'(\d{1,2}(?::\d{2})?)\s*(?:am|pm)?\s*(?:to|-)\s*(\d{1,2}(?::\d{2})?\s*(am|pm))',
-        text, re.IGNORECASE
-    )
-    if time_range_match:
-        start_phrase = time_range_match.group(1)
-        end_phrase = time_range_match.group(2)
-        print(f"Found time range: {start_phrase} to {end_phrase}")
-        start_dt, start_status = cal.parseDT(start_phrase, sourceTime=now)
-        end_dt, end_status = cal.parseDT(end_phrase, sourceTime=now)
-        if start_status.hasDateOrTime and end_status.hasDateOrTime:
-            return CalendarEvent(title, description, start_dt, end_dt, person_id)
-
-    # Detect duration like "2-hour" or "90-minute"
-    duration_match = re.search(r'(\d+)(?:-|\s*)(hour|minute)s?', text, re.IGNORECASE)
-    duration = None
-    if duration_match:
-        value, unit = duration_match.groups()
-        value = int(value)
-        duration = timedelta(hours=value) if "hour" in unit.lower() else timedelta(minutes=value)
-        print(f"Found duration: {duration}")
-
-    # Fallback to parsedatetime full parsing
     start_dt, status = cal.parseDT(text, sourceTime=now)
     if not status.hasDateOrTime:
-        print("Failed to parse datetime.")
+        print("No datetime detected.")
         return None
 
-    end_dt = start_dt + (duration if duration else timedelta(hours=1))
-    print(f"Parsed start: {start_dt}, end: {end_dt}")
+    # Check if time specified (hour or minute non-zero)
+    time_specified = (start_dt.hour != 0 or start_dt.minute != 0)
+    if not time_specified:
+        # Set default time 9:00 AM
+        start_dt = start_dt.replace(hour=9, minute=0)
+
+    end_dt = start_dt + timedelta(hours=1)
+
+    title = "Scheduled Event"
+    description = text
 
     return CalendarEvent(title, description, start_dt, end_dt, person_id)
 
@@ -107,11 +84,15 @@ if __name__ == "__main__":
     person_id = uuid.uuid4()
 
     conversation = [
+        "The meeting is scheduled for August 2 at 10:30am.",
+        "Submit the paper by Wednesday.",
+        "Report due on 09/15.",
+        "Office hours: Mondays and Thursdays.",
         "Let's have a call from 2 to 5 PM next Friday.",
         "Schedule a 2-hour meeting tomorrow at 3 PM.",
         "Book a 90-minute call in 3 hours.",
         "Let's meet at 10 AM on July 5th.",
-        "We should grab coffee sometime."  # no keyword
+        "We should grab coffee sometime."  # no datetime here, will be skipped
     ]
 
     for line in conversation:
