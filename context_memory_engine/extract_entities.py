@@ -21,22 +21,10 @@ matcher.add(
     ],
 )
 
-TASK_VERBS = {"submit","finish","send","email","write","call","review"}
-
-def _extract_tasks(doc) -> List[Dict[str, str]]:
-    tasks = []
-    for tok in doc:
-        if tok.lemma_ in TASK_VERBS and tok.dep_ == "ROOT":
-            obj = next((c for c in tok.children if c.dep_ in ("dobj","attr","pobj")), None)
-            if obj:
-                tasks.append({"verb": tok.lemma_, "action": obj.text})
-    return tasks
-
 def extract_entities(text):
     doc = nlp(text)
     out = {}
 
-    # identity
     for m_id, start, end in matcher(doc):
         label = nlp.vocab.strings[m_id]
         span  = doc[start:end]
@@ -46,10 +34,5 @@ def extract_entities(text):
                     out.setdefault("identity", {})["name"] = ent.text
         elif label == "REL_INTRO":
             out.setdefault("identity", {})["relationship"] = span[-1].text
-
-    # tasks
-    tasks = _extract_tasks(doc)
-    if tasks:
-        out["tasks"] = tasks
 
     return out

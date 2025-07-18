@@ -1,8 +1,9 @@
-from typing import Dict, Any, List
+from typing import List
+from constants import JSON_FILE_PATH
 
-def context_to_overlay (face_id, ctx, fallback_name):
+def context_to_overlay (face_id, ctx):
     ident = ctx.get("identity", {})
-    title = ident.get("name") or fallback_name or face_id
+    title = ident.get("name") or face_id
     if ident.get("relationship"):
         title += f" – {ident['relationship']}"
 
@@ -13,4 +14,6 @@ def context_to_overlay (face_id, ctx, fallback_name):
         bullets.append(ctx["summary_long"])
 
     out = {"title": title, "bullets": bullets[:2]}
-    return out
+
+    with open(JSON_FILE_PATH, "w") as outfile:
+        outfile.write(out)

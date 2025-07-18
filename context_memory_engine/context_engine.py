@@ -14,13 +14,13 @@ from typing import Dict, Any, List
 from constants import BUFFER_LIMIT, ISO_FMT
 
 #TODO: replace with OpenAI call
-def llm_summarise(prompt: str) -> str:
+def llm_summarise(prompt):
     """Return first 200 chars (stub).  Swap with real LLM call."""
     return prompt[:200] + ("…" if len(prompt) > 200 else "")
 
 class ContextEngine:
-    def __init__(self, db_path: str | Path = "context.db") -> None:
-        self.db_path = Path(db_path)
+    def __init__(self):
+        self.db_path = Path("context.db")
         self.conn = sqlite3.connect(self.db_path)
         self.conn.execute(
             """CREATE TABLE IF NOT EXISTS person_ctx (
