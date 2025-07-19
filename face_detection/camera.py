@@ -19,22 +19,24 @@ import cv2
 import time
 
 class PiCameraStream:
-    def __init__(self, resolution=(2304, 1536), warmup_seconds=1.0):
+    def __init__(self,
+                 resolution=(1280, 720),
+                 warmup_seconds=1.0):
         self.picam2 = Picamera2()
-        # full-quality still pipeline
-        cfg = self.picam2.create_still_configuration(
+        # 1) Use the video pipeline: still-mode sharpening/NR, but at video framerate
+        cfg = self.picam2.create_video_configuration(
             main={"size": resolution}
         )
         self.picam2.configure(cfg)
-        # 2) Start the camera pipeline
+        # 2) Start & warm up auto-exposure
         self.picam2.start()
         # 3) Give it a moment to settle (auto‑exposure, etc.)
         time.sleep(warmup_seconds)
 
     def read(self):
         """Capture one frame. Returns (True, BGR_frame)."""
-        rgb = self.picam2.capture_array()                  # still array
-        bgr = cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)         # convert for OpenCV
+        rgb = self.picam2.capture_array()               # H×W×3 RGB
+        bgr = cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)      # convert for OpenCV
         return True, bgr
 
     def release(self):
@@ -42,11 +44,10 @@ class PiCameraStream:
         self.picam2.stop()
         cv2.destroyAllWindows()
 
-def get_camera_stream(resolution=(2304, 1536), warmup_seconds=1.0):
+def get_camera_stream(resolution=(1280, 720), warmup_seconds=1.0):
     """
-    Returns a PiCameraStream instance configured for full-quality still captures.
-    resolution: tuple(width, height) - use your sensor's native resolution for
-                the sharpest images.
-    warmup_seconds: float - time to let AE/AGC settle before the first capture.
+    Returns a PiCameraStream using the video pipeline.
+    resolution: tuple(width, height) - lower for speed, higher for detail.
+    warmup_seconds: time for AE/AGC to settle.
     """
-    return PiCameraStream(resolution=resolution, warmup_seconds=warmup_seconds)
+    return PiCameraStream(resolution, warmup_seconds)
