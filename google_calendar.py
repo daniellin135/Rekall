@@ -1,3 +1,4 @@
+from datetime import timedelta, date
 import datetime
 import os.path
 from datetime import timezone
@@ -64,37 +65,60 @@ def is_duplicate_event(service, summary, start_time, end_time):
             return True
     return False
 
-def create_calendar_event(summary, description, start_time, end_time):
+def create_calendar_event(summary, description, start_time=None, end_time=None):
     service = get_calendar_service()
-    tz = pytz.timezone('America/Toronto')
+    tz = 'America/Toronto'
 
-    if start_time.tzinfo is None:
-        start_time = tz.localize(start_time)
+    # 1) FULL-DAY EVENT if no times provided
+    if start_time is None and end_time is None:
+        # pick a date (here: today); you could also accept a date param
+        day = date.today()
+        event_body = {
+            'summary':     summary,
+            'description': description,
+            'start': {
+                'date': day.isoformat(),
+                'timeZone': tz,
+            },
+            'end': {
+                # end date is exclusive
+                'date': (day + timedelta(days=1)).isoformat(),
+                'timeZone': tz,
+            },
+        }
+
+    # 2) TIMED EVENT otherwise (your existing logic)
     else:
-        start_time = start_time.astimezone(tz)
+        # normalize to timezone-aware datetimes as before…
+        tzobj = pytz.timezone(tz)
+        if start_time.tzinfo is None:
+            start_time = tzobj.localize(start_time)
+        else:
+            start_time = start_time.astimezone(tzobj)
 
-    if end_time.tzinfo is None:
-        end_time = tz.localize(end_time)
-    else:
-        end_time = end_time.astimezone(tz)
+        if end_time.tzinfo is None:
+            end_time = tzobj.localize(end_time)
+        else:
+            end_time = end_time.astimezone(tzobj)
 
-    if is_duplicate_event(service, summary, start_time, end_time):
-        print(f"Duplicate event detected: '{summary}' at {start_time}")
-        return None
+        event_body = {
+            'summary': summary,
+            'description': description,
+            'start': {
+                'dateTime': start_time.isoformat(),
+                'timeZone': tz,
+            },
+            'end': {
+                'dateTime': end_time.isoformat(),
+                'timeZone': tz,
+            },
+        }
 
-    event_body = {
-        'summary': summary,
-        'description': description,
-        'start': {
-            'dateTime': start_time.isoformat(),
-            'timeZone': 'America/Toronto',
-        },
-        'end': {
-            'dateTime': end_time.isoformat(),
-            'timeZone': 'America/Toronto',
-        },
-    }
+    # 3) Insert into Calendar
+    event = service.events().insert(
+        calendarId='primary',
+        body=event_body
+    ).execute()
 
-    event = service.events().insert(calendarId='primary', body=event_body).execute()
     print(f"Event created: {event.get('htmlLink')}")
     return event
