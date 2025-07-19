@@ -1,2 +1,5 @@
 rekall-env/
 __pycache__/
+faces.idx
+data.mdb
+lock.mdb
