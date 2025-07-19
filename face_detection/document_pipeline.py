@@ -302,6 +302,7 @@ import cv2
 import pytesseract
 import spacy
 import re
+import parsedatetime
 from datetime import datetime, timedelta
 from transformers import pipeline
 from calendar_tasks.google_calendar import create_calendar_event
@@ -424,17 +425,32 @@ class DocumentProcessor:
             used.add(sentence)
 
         # 6) Schedule each structured event in Google Calendar
+        cal = parsedatetime.Calendar(version=parsedatetime.VERSION_CONTEXT_STYLE)
         scheduled_links = []
         for ev in structured:
-            # parse the ISO date
-            year, month, day = map(int, ev["date"].split("-"))
-            # choose a default 1-hour slot at 9 AM
-            start_dt = datetime(year, month, day, 9, 0)
+            # ev["description"] is the matched sentence, which likely contains both date & time.
+            sentence = ev["description"]
+            print(f"sentence when checking for cal is : {sentence}")
+
+            # parsedatetime to extract both date & time:
+            dt, status = cal.parseDT(sentence, sourceTime=datetime.now())
+
+            # If it didn’t even find a date, skip.
+            if not status.hasDateOrTime:
+                print(f"Couldn't parse datetime from: “{sentence}”")
+                continue
+
+            # If it found a date but no time, default to 9 AM
+            if not status.hasTime:
+                dt = dt.replace(hour=9, minute=0, second=0)
+
+            start_dt = dt
             end_dt   = start_dt + timedelta(hours=1)
 
+            # Now insert using the real start_dt
             cal_event = create_calendar_event(
-                summary     = ev["description"],
-                description = ev["description"],
+                summary     = "Scheduled Event",
+                description = sentence,
                 start_time  = start_dt,
                 end_time    = end_dt
             )

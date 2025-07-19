@@ -1,33 +1,38 @@
+from __future__ import print_function
+from datetime import datetime, timezone
 from datetime import timedelta, date
 import datetime
 import os.path
-from datetime import timezone
 from google.oauth2.credentials import Credentials
 from google_auth_oauthlib.flow import InstalledAppFlow
 from google.auth.transport.requests import Request
 from googleapiclient.discovery import build
+from dateutil.parser import isoparse
 from googleapiclient.errors import HttpError
 import pytz
 import hashlib
 
-# IF MODIFYING THESE SCOPES, DELETE THE TOKEN.JSON FILE
 SCOPES = ['https://www.googleapis.com/auth/calendar.events']
 
 def get_calendar_service():
     creds = None
     if os.path.exists('token.json'):
         creds = Credentials.from_authorized_user_file('token.json', SCOPES)
-    # If there are no (valid) credentials, let the user log in.
+
     if not creds or not creds.valid:
         if creds and creds.expired and creds.refresh_token:
             creds.refresh(Request())
         else:
             flow = InstalledAppFlow.from_client_secrets_file(
-                'credentials.json', SCOPES)
-            creds = flow.run_local_server(port=0)
-        with open('token.json','w') as f:
-            f.write(creds.to_json())
-    return build('calendar','v3',credentials=creds)
+                'credentials.json', SCOPES
+            )
+            creds = flow.run_local_server(port=8080, open_browser=False)
+
+        with open('token.json', 'w') as token:
+            token.write(creds.to_json())
+
+    service = build('calendar', 'v3', credentials=creds)
+    return service
 
 def is_duplicate_event(service, summary, start_time, end_time):
     tz = pytz.timezone('America/Toronto')
@@ -72,45 +77,51 @@ def _make_event_id(summary, start_time):
 
 def create_calendar_event(summary, description, start_time=None, end_time=None):
     service = get_calendar_service()
-    tz = 'America/Toronto'
 
-    # 1) FULL-DAY EVENT if no times provided
-    if start_time is None and end_time is None:
-        # pick a date (here: today); you could also accept a date param
-        day = date.today()
-        event_body = {
-            'start': {'date': day.isoformat(),'timeZone':tz},
-            'end':   {'date': (day+timedelta(days=1)).isoformat(),'timeZone':tz},
-        }
-    else:
-        # normalize to timezone-aware datetimes as before…
-        tzobj = pytz.timezone(tz)
-        if start_time.tzinfo is None:
-            start_time = tzobj.localize(start_time)
-        else:
-            start_time = start_time.astimezone(tzobj)
+    # Ensure datetime objects are timezone-aware (UTC)
+    if start_time.tzinfo is None:
+        start_time = start_time.replace(tzinfo=timezone.utc)
+    if end_time.tzinfo is None:
+        end_time = end_time.replace(tzinfo=timezone.utc)
 
-        if end_time.tzinfo is None:
-            end_time = tzobj.localize(end_time)
-        else:
-            end_time = end_time.astimezone(tzobj)
+    events_result = service.events().list(
+        calendarId='primary',
+        timeMin=start_time.isoformat(),
+        timeMax=end_time.isoformat(),
+        singleEvents=True
+    ).execute()
+    events = events_result.get('items', [])
 
-        event_body = {
-            'start':    {'dateTime': start_time.isoformat(), 'timeZone': tz},
-            'end':      {'dateTime': end_time.isoformat(),   'timeZone': tz},
-        }
+    for event in events:
+        event_start = event['start'].get('dateTime')
+        event_end = event['end'].get('dateTime')
+        if event.get('summary') == summary and event_start and event_end:
+            # Parse event times to datetime objects
+            event_start_dt = isoparse(event_start)
+            event_end_dt = isoparse(event_end)
+            if event_start_dt == start_time and event_end_dt == end_time:
+                is_duplicate = True
+                print("Duplicate event detected. No new event created.")
+                return  # <-- This prevents further execution
 
-    # common fields
-    event_body.update({
+    event = {
         'summary': summary,
         'description': description,
+        'start': {
+            'dateTime': start_time.isoformat(),
+            'timeZone': 'America/Toronto',
+        },
+        'end': {
+            'dateTime': end_time.isoformat(),
+            'timeZone': 'America/Toronto',
+        },
         'id': _make_event_id(summary, start_time or date.today())
-    })
+    }
 
     try:
         event = service.events().insert(
             calendarId='primary',
-            body=event_body
+            body=event
         ).execute()
 
         print(f"Event created: {event.get('htmlLink')}")
@@ -127,10 +138,10 @@ def create_calendar_event(summary, description, start_time=None, end_time=None):
               return None
           # else it was deleted previously → recreate with a fresh ID
           print(f"Recreating deleted event: {summary} @ {start_time}")
-          event_body.pop('id', None)
+          event.pop('id', None)
           event = service.events().insert(
               calendarId='primary',
-              body=event_body
+              body=event
           ).execute()
           print(f"Event re-created: {event.get('htmlLink')}")
           return event
