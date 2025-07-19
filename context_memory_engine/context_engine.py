@@ -1,22 +1,24 @@
 """
 Minimal long-term memory:
-  • identity         (name / relationship / first_seen)
-  • summary_recent   (last 2-3 sentence recap)
-  • summary_long     (stable 1-3 sentence)
+  • summary_recent   (last 2–3 sentence recap)
+  • summary_long     (stable 1–3 sentence)
 """
 from __future__ import annotations
 import json, sqlite3
 from collections import defaultdict, deque
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Dict, Any, List
+from typing import Dict
 
 from constants import BUFFER_LIMIT, ISO_FMT
 
-#TODO: replace with OpenAI call
+from transformers import pipeline
+
+summarizer = pipeline("summarization", model="sshleifer/distilbart-cnn-12-6")
+
 def llm_summarise(prompt):
-    """Return first 200 chars (stub).  Swap with real LLM call."""
-    return prompt[:200] + ("…" if len(prompt) > 200 else "")
+    result = summarizer(prompt, max_length=60, min_length=20, do_sample=False)
+    return result[0]["summary_text"]
 
 class ContextEngine:
     def __init__(self):
@@ -75,9 +77,7 @@ class ContextEngine:
         self.conn.commit()
 
     def _summarise(self, sentences):
-        prompt = ("Summarise in 2–3 sentences, focusing on follow-ups "
-                  "or memorable details:\n\n" + "\n".join(sentences))
-        return llm_summarise(prompt)
+        return llm_summarise(sentences)
 
     def _merge_recent(self, fid, recent):
         ctx = self._load(fid)
@@ -88,8 +88,6 @@ class ContextEngine:
         ctx = self._load(fid)
         rec = ctx.get("summary_recent")
         long = ctx.get("summary_long", "")
-        prompt = ("Merge the NEW summary with the OLD persona summary. "
-                  "Keep ≤3 sentences about stable facts.\n\nOLD:\n"
-                  f"{long}\n\nNEW:\n{rec}")
+        prompt = (long+rec)
         ctx["summary_long"] = llm_summarise(prompt)
         self._save(fid, ctx)

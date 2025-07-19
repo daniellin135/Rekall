@@ -102,26 +102,15 @@ def extract_event_from_text(text, person_id):
 
     return CalendarEvent(title, description, start_dt, end_dt, person_id)
 
-# Example usage
-if __name__ == "__main__":
+def add_calendar_event(conversation, face_id):
     queue = EventQueue()
-    person_id = uuid.uuid4()
-
-    conversation = [
-        "Let's have a call from 2 to 5 PM next Friday.",
-        "Schedule a 2-hour meeting tomorrow at 3 PM.",
-        "Book a 90-minute call in 3 hours.",
-        "Let's meet at 10 AM on July 5th.",
-        "We should grab coffee sometime."  # no keyword
-    ]
 
     for line in conversation:
-        event = extract_event_from_text(line, person_id)
+        event = extract_event_from_text(line, face_id)
         if event:
             success = queue.add_event(event)
             print(f"Queued: {event}" if success else f"Skipped (duplicate/overlap): {event}")
         else:
             print(f"No event found in: \"{line}\"")
-
-    print("\nConfirming Events...")
-    confirmed = queue.confirm_and_push_events()
+    
+    queue.confirm_and_push_events()

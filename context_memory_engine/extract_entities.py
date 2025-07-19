@@ -1,5 +1,4 @@
 from __future__ import annotations
-from typing import Dict, Any, List
 import spacy
 from spacy.matcher import Matcher
 

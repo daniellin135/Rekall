@@ -1,41 +1,24 @@
-# audio capture → Google STT → preprocess → extract → ContextEngine → AR overlay
+# audio capture → Vosk STT → preprocess → extract → ContextEngine → AR overlay
 
 import json
 import numpy as np
 import sounddevice as sd
-from google.cloud import speech
+from vosk import Model, KaldiRecognizer
 
 from preprocess_text import preprocess_text
 from extract_entities import extract_entities
 from context_engine import ContextEngine
 from overlay import context_to_overlay
+from add_to_calendar.calendar_integration import add_calendar_event
 
-RATE, CHANS, REC_SEC = 16_000, 1, 6
-
-# Google STT client
-STT = speech.SpeechClient()
+RATE, CHANS, REC_SEC = 16000, 1, 6
+MODEL = Model("vosk-model-small-en-us-0.15")
 
 def stt(audio_bytes):
-    if not audio_bytes:
-        return None
-    res = STT.recognize(
-        config=speech.RecognitionConfig(
-            encoding=speech.RecognitionConfig.AudioEncoding.LINEAR16,
-            sample_rate_hertz=RATE,
-            language_code="en-US",
-            enable_automatic_punctuation=True,
-        ),
-        audio=speech.RecognitionAudio(content=audio_bytes),
-    )
-    return (
-        res.results[0].alternatives[0].transcript
-        if res.results
-        else None
-    )
-
-def overlay_context(payload):
-    # Render payload however your overlay system expects it
-    json.dumps(payload, indent=2)
+    recognizer = KaldiRecognizer(MODEL, RATE)
+    recognizer.AcceptWaveform(audio_bytes)
+    result = json.loads(recognizer.Result())
+    return result.get("text", "")
 
 def record_once():
     data = sd.rec(
@@ -49,7 +32,7 @@ def record_once():
     return data.tobytes()
 
 def start_session(face_id):
-    ctx = ContextEngine("context.db")
+    ctx = ContextEngine()
 
     while True:
         raw = record_once()
@@ -57,7 +40,8 @@ def start_session(face_id):
         if not text:
             continue
 
-        print("User ➜", text)
+        # send the transcribed text to be processed for events/tasks that are added to google calendar
+        add_calendar_event(text, face_id)
 
         clean = preprocess_text(text)
         parsed = extract_entities(clean)
@@ -68,8 +52,4 @@ def start_session(face_id):
         ctx.buffer_sentence(face_id, clean)
         ctx.summarise_if_ready(face_id)
 
-        payload = context_to_overlay(face_id, ctx.get_context(face_id))
-        overlay_context(payload)
-
-def end_session():
-    return
+        context_to_overlay(ctx.get_context(face_id))
