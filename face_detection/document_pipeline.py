@@ -305,7 +305,7 @@ import re
 import parsedatetime
 from datetime import datetime, timedelta
 from transformers import pipeline
-from calendar_tasks.google_calendar import create_calendar_event
+from add_to_calendar.google_calendar import create_calendar_event
 
 class DocumentProcessor:
     """Stateful doc-OCR + NLP pipeline that skips repeat frames and schedules any found dates."""
