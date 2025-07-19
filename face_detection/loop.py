@@ -161,6 +161,7 @@ def run_face_loop():
                 print("📄 OCR Text:", result["text"])
                 print("🗓️ Structured events:", result["structured_events"])
                 print("❓ Questions:", result["questions"])
+                print("Scheduled links: ", result["scheduled_events"])
                 # optionally: fire QA or calendar reminders here…
 
             missing_user_count += 1

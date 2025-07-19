@@ -304,9 +304,10 @@ import spacy
 import re
 from datetime import datetime, timedelta
 from transformers import pipeline
+from calendar_tasks.google_calendar import create_calendar_event
 
 class DocumentProcessor:
-    """Stateful doc‐OCR + NLP pipeline that skips repeat frames."""
+    """Stateful doc-OCR + NLP pipeline that skips repeat frames and schedules any found dates."""
 
     def __init__(
         self,
@@ -328,14 +329,15 @@ class DocumentProcessor:
 
     def process_document_pipeline(self, frame):
         """
-        Run (quad → OCR → NLP → structured events).
-        Returns None if OCR text is empty or unchanged from last call.
+        Run (quad → OCR → NLP → structured events --> schedule them).
+        Returns None if OCR text is empty or unchanged.
         Otherwise returns a dict:
           {
             "text": str,
             "entities": List[(str,label)],
             "questions": List[str],
-            "structured_events": List[{"date":iso, "description":desc}]
+            "structured_events": List[{"date":iso, "description":desc}],
+            "scheduled_events": List[str]   # HTML links to calendar entries
           }
         """
         # 1) find & crop largest quadrilateral (white paper) 
@@ -421,9 +423,29 @@ class DocumentProcessor:
                 structured.append({"date": iso, "description": sentence})
             used.add(sentence)
 
+        # 6) Schedule each structured event in Google Calendar
+        scheduled_links = []
+        for ev in structured:
+            # parse the ISO date
+            year, month, day = map(int, ev["date"].split("-"))
+            # choose a default 1-hour slot at 9 AM
+            start_dt = datetime(year, month, day, 9, 0)
+            end_dt   = start_dt + timedelta(hours=1)
+
+            cal_event = create_calendar_event(
+                summary     = ev["description"],
+                description = ev["description"],
+                start_time  = start_dt,
+                end_time    = end_dt
+            )
+            if cal_event:
+                # grab the HTML link for feedback
+                scheduled_links.append(cal_event.get("htmlLink"))
+
         return {
             "text": text,
             "entities": ents,
             "questions": questions,
-            "structured_events": structured
+            "structured_events": structured,
+            "scheduled_events":  scheduled_links
         }
