@@ -6,7 +6,6 @@ import sounddevice as sd
 from vosk import Model, KaldiRecognizer
 
 from preprocess_text import preprocess_text
-from extract_entities import extract_entities
 from context_engine import ContextEngine
 from overlay import context_to_overlay
 from add_to_calendar.calendar_integration import add_calendar_event
@@ -15,12 +14,14 @@ RATE, CHANS, REC_SEC = 16000, 1, 6
 MODEL = Model("vosk-model-small-en-us-0.15")
 
 def stt(audio_bytes):
+    # converts audio to text
     recognizer = KaldiRecognizer(MODEL, RATE)
     recognizer.AcceptWaveform(audio_bytes)
     result = json.loads(recognizer.Result())
     return result.get("text", "")
 
 def record_once():
+    # capture a single audio clip
     data = sd.rec(
         int(REC_SEC * RATE),
         samplerate=RATE,
@@ -44,11 +45,6 @@ def start_session(face_id):
         add_calendar_event(text, face_id)
 
         clean = preprocess_text(text)
-        parsed = extract_entities(clean)
-
-        if parsed.get("identity"):
-            ctx.update_identity(face_id, parsed["identity"])
-
         ctx.buffer_sentence(face_id, clean)
         ctx.summarise_if_ready(face_id)
 

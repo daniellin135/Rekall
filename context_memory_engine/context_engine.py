@@ -8,12 +8,11 @@ import json, sqlite3
 from collections import defaultdict, deque
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Dict
+from transformers import pipeline
 
 from constants import BUFFER_LIMIT, ISO_FMT
 
-from transformers import pipeline
-
+# loading pre-trained transformer model for text summarization
 summarizer = pipeline("summarization", model="sshleifer/distilbart-cnn-12-6")
 
 def llm_summarise(prompt):
@@ -22,6 +21,7 @@ def llm_summarise(prompt):
 
 class ContextEngine:
     def __init__(self):
+        # creates the db to store the face_id, and context
         self.db_path = Path("context.db")
         self.conn = sqlite3.connect(self.db_path)
         self.conn.execute(
@@ -31,9 +31,7 @@ class ContextEngine:
                )"""
         )
         self.conn.commit()
-        self._buffers: Dict[str, deque[str]] = defaultdict(
-            lambda: deque(maxlen=BUFFER_LIMIT)
-        )
+        self._buffers = defaultdict(lambda: deque(maxlen=BUFFER_LIMIT))
 
     def update_identity(self, face_id, fields):
         ctx = self._load(face_id)

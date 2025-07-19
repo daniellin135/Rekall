@@ -2,7 +2,7 @@ from typing import List
 from constants import JSON_FILE_PATH
 
 def context_to_overlay (ctx):
-    bullets: List[str] = []
+    bullets = []
     if ctx.get("summary_recent"):
         bullets.append(ctx["summary_recent"])
     if ctx.get("summary_long"):
