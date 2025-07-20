@@ -2,13 +2,15 @@ from face_detection.camera import get_camera_stream
 from face_detection.detection_mtcnn import FaceDetector
 from face_detection.recognition import FaceEmbedder
 from face_detection.matcher import match_embedding, cosine_similarity, is_consistent
-from face_detection.utils  import enroll_embedding, get_all_person_ids, _index, get_person_indices, send_user_id, send_enroll_prompt
+from face_detection.utils  import enroll_embedding, get_all_person_ids, _index, get_person_indices, send_enroll_prompt
 from face_detection.document_pipeline import DocumentProcessor
+from context_memory_engine.start_session import start_session
 import cv2
+import multiprocessing as mp
 
 UNKNOWN_THRESHOLD = 8  # Must be unknown for X frames in a row
 PROCESS_EVERY = 3 # Process one every N frames
-MISSING_THRESHOLD = 10  # Must be no face for X frames in a row
+MISSING_THRESHOLD = 8  # Must be no face for X frames in a row
 
 # Pending enrollment embedding (set when prompting unknown face)
 pending_enroll_emb = None
@@ -48,6 +50,9 @@ def run_face_loop():
     embedder = FaceEmbedder()
     doc_processor = DocumentProcessor()
 
+    active_sessions: Dict[int, mp.Process] = {}
+    stop_events: Dict[int, mp.Event] = {}
+
     while True:
         ret, frame = stream.read()
         if not ret:
@@ -81,8 +86,26 @@ def run_face_loop():
 
                 # New face, start new contetx session
                 if name != "Unknown" and name != last_sent_user:
+                    # 1) tear down the old session (if any)
+                    if last_sent_user is not None:
+                        old_id = int(last_sent_user.split('_')[1])
+                        if old_id in stop_events:
+                            stop_events[old_id].set()
+                            active_sessions[old_id].join(timeout=1.0)
+                            del stop_events[old_id]
+                            del active_sessions[old_id]
+
+                    # 2) start the new user’s session
                     user_num = int(name.split('_')[1])
-                    send_user_id(user_num) # Send new user for a new context session
+                    stop_evt = mp.Event()
+                    stop_events[user_num] = stop_evt
+                    proc = mp.Process(
+                        target=start_session,
+                        args=(user_num, stop_evt),
+                        daemon=True
+                    )
+                    active_sessions[user_num] = proc
+                    proc.start()
                     last_sent_user = name
 
                 if name == "Unknown":
@@ -104,15 +127,24 @@ def run_face_loop():
                         # pending_emb = emb
                         names_seen.append(name)
 
+                        # Stop any exisiting sessions
+                        if last_sent_user is not None:
+                            old_id = int(last_sent_user.split('_')[1])
+                            if old_id in stop_events:
+                                stop_events[old_id].set()
+                                active_sessions[old_id].join(timeout=1.0)
+                                del stop_events[old_id]
+                                del active_sessions[old_id]
+
                         global pending_enroll_emb, enroll_prompt_sent
                         pending_enroll_emb = pending_emb
                         if not enroll_prompt_sent:
                             send_enroll_prompt()
                             enroll_prompt_sent = True
 
-                        if name != last_sent_user:
-                            last_sent_user = "Unknown"
-                            send_user_id(-1) # Notify context engine that user no longer visible
+                        # if name != last_sent_user:
+                        #     last_sent_user = "Unknown"
+                        #     send_user_id(-1) # Notify context engine that user no longer visible
 
                         # print(f"Unknown face detected for {UNKNOWN_THRESHOLD} frames. Press 'e' to enroll:")
                         cv2.rectangle(frame, (x1, y1), (x2, y2), (0, 255, 255), 2)
@@ -143,16 +175,6 @@ def run_face_loop():
                     # Draw a green box and label around the detected face
                     cv2.rectangle(frame, (x1, y1), (x2, y2), (0, 255, 0), 2)
                     cv2.putText(frame, name, (x1, y1 - 10), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 255, 0), 2)
-
-
-            # if last_sent_user is not None and (last_sent_user not in names_seen):
-            #     missing_user_count += 1
-
-            # # If face of last context session is not visible anymore, send -1 to remove notes - this is the case when there's no faces in view 
-            # if missing_user_count >= MISSING_THRESHOLD and last_sent_user is not None:
-            #     send_user_id(-1)
-            #     last_sent_user = None
-            #     missing_user_count = 0
         else:
             # TODO:
             # no faces → try document pipeline
@@ -166,7 +188,15 @@ def run_face_loop():
 
             missing_user_count += 1
             if missing_user_count >= MISSING_THRESHOLD and last_sent_user:
-                send_user_id(-1)
+                old_id = int(last_sent_user.split("_")[1])
+                if old_id in stop_events:
+                    # signal process to exit
+                    stop_events[old_id].set()
+                    # wait up to a second
+                    active_sessions[old_id].join(timeout=1.0)
+                    # clean up our maps
+                    del stop_events[old_id]
+                    del active_sessions[old_id]
                 last_sent_user = None
                 missing_user_count = 0
 
@@ -187,6 +217,12 @@ def run_face_loop():
             receive_enroll_response(True) # TODO: if this func returns true, then we enroll (enter this if statement) this should be called before this if statement
             pending_unknown = False
             pending_emb = None
+
+    # Final cleanup on exit:
+    for evt in stop_events.values():
+        evt.set()
+    for process in active_sessions.values():
+        process.join(timeout=1.0)
 
     # Clean up
     stream.release()

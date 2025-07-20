@@ -10,7 +10,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from transformers import pipeline
 
-from constants import BUFFER_LIMIT, ISO_FMT
+from context_memory_engine.constants import BUFFER_LIMIT, ISO_FMT
 
 # loading pre-trained transformer model for text summarization
 summarizer = pipeline("summarization", model="sshleifer/distilbart-cnn-12-6")

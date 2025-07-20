@@ -2,7 +2,7 @@
 
 import string
 import re
-from constants import FILLER_WORDS
+from context_memory_engine.constants import FILLER_WORDS
 
 def preprocess_text (text):
     text = text.lower()
