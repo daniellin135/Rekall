@@ -6,9 +6,9 @@ import sounddevice as sd
 from vosk import Model, KaldiRecognizer
 import multiprocessing as mp
 
-from context_memory_engine.preprocess_text import preprocess_text
-from context_memory_engine.context_engine import ContextEngine
-from context_memory_engine.overlay import context_to_overlay
+from preprocess_text import preprocess_text
+from context_engine import ContextEngine
+from overlay import context_to_overlay
 from add_to_calendar.calendar_integration import add_calendar_event
 
 RATE, CHANS, REC_SEC = 16000, 1, 6
@@ -41,6 +41,7 @@ def start_session(face_id: int, stop_event: mp.Event):
         # a = 0
         raw = record_once()
         text = stt(raw)
+        print (text)
         if not text:
             continue
 
@@ -54,3 +55,27 @@ def start_session(face_id: int, stop_event: mp.Event):
         context_to_overlay(ctx.get_context(face_id))
 
     print(f"ending session for user: {face_id}")
+
+# def start_session(face_id: int):
+#     print(f"starting session for user: {face_id}")
+#     ctx = ContextEngine()
+
+#     while True:
+#         raw = record_once()
+#         text = stt(raw)
+#         print("audio:", text)
+#         if not text:
+#             continue
+
+#         clean = preprocess_text(text)
+#         ctx.buffer_sentence(face_id, clean)
+
+#         summary = ctx.summarize(face_id)
+#         print("summary:", summary)
+
+#         print("context:")
+#         print(ctx.get_context(face_id))
+
+#         context_to_overlay(ctx.get_context(face_id))
+
+# start_session(1)

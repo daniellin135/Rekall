@@ -1,5 +1,5 @@
 from typing import List
-from context_memory_engine.constants import JSON_FILE_PATH
+from constants import JSON_FILE_PATH
 
 def context_to_overlay (ctx):
     bullets = []
