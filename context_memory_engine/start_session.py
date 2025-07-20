@@ -1,0 +1,81 @@
+# audio capture → Vosk STT → preprocess → extract → ContextEngine → AR overlay
+
+import json
+import numpy as np
+import sounddevice as sd
+from vosk import Model, KaldiRecognizer
+import multiprocessing as mp
+
+from preprocess_text import preprocess_text
+from context_engine import ContextEngine
+from overlay import context_to_overlay
+from add_to_calendar.calendar_integration import add_calendar_event
+
+RATE, CHANS, REC_SEC = 16000, 1, 6
+MODEL = Model("vosk-model-small-en-us-0.15")
+
+def stt(audio_bytes):
+    # converts audio to text
+    recognizer = KaldiRecognizer(MODEL, RATE)
+    recognizer.AcceptWaveform(audio_bytes)
+    result = json.loads(recognizer.Result())
+    return result.get("text", "")
+
+def record_once():
+    # capture a single audio clip
+    data = sd.rec(
+        int(REC_SEC * RATE),
+        samplerate=RATE,
+        channels=CHANS,
+        dtype="int16",
+        blocking=True
+    )
+    sd.wait()
+    return data.tobytes()
+
+def start_session(face_id: int, stop_event: mp.Event):
+    print(f"starting session for user: {face_id}")
+    ctx = ContextEngine()
+
+    while not stop_event.is_set():
+        # a = 0
+        raw = record_once()
+        text = stt(raw)
+        print (text)
+        if not text:
+            continue
+
+        # send the transcribed text to be processed for events/tasks that are added to google calendar
+        add_calendar_event(text, face_id)
+
+        clean = preprocess_text(text)
+        ctx.buffer_sentence(face_id, clean)
+        ctx.summarise_if_ready(face_id)
+
+        context_to_overlay(ctx.get_context(face_id))
+
+    print(f"ending session for user: {face_id}")
+
+# def start_session(face_id: int):
+#     print(f"starting session for user: {face_id}")
+#     ctx = ContextEngine()
+
+#     while True:
+#         raw = record_once()
+#         text = stt(raw)
+#         print("audio:", text)
+#         if not text:
+#             continue
+
+#         clean = preprocess_text(text)
+#         ctx.buffer_sentence(face_id, clean)
+
+#         summary = ctx.summarize(face_id)
+#         print("summary:", summary)
+
+#         print("context:")
+#         print(ctx.get_context(face_id))
+
+#         context_to_overlay(ctx.get_context(face_id))
+
+# start_session(1)
