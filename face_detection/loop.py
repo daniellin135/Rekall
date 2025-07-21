@@ -2,7 +2,7 @@ from face_detection.camera import get_camera_stream
 from face_detection.detection_mtcnn import FaceDetector
 from face_detection.recognition import FaceEmbedder
 from face_detection.matcher import match_embedding, cosine_similarity, is_consistent
-from face_detection.utils  import enroll_embedding, get_all_person_ids, _index, get_person_indices, send_enroll_prompt
+from face_detection.utils  import enroll_embedding, get_all_person_ids, _index, get_person_indices, send_enroll_prompt, clear_enroll_prompt
 from face_detection.document_pipeline import DocumentProcessor
 from context_memory_engine.start_session import start_session
 import cv2
@@ -29,6 +29,7 @@ def receive_enroll_response(confirm: bool):
         name = f"user_{next_id}"
         enroll_embedding(name, pending_enroll_emb)
         print(f"[receive_enroll_response] Enrolled pending user as: {name}")
+        clear_enroll_prompt()
     else:
         print("[receive_enroll_response] Enrollment canceled or no pending user.")
     pending_enroll_emb = None
@@ -86,6 +87,7 @@ def run_face_loop():
 
                 # New face, start new contetx session
                 if name != "Unknown" and name != last_sent_user:
+                    clear_enroll_prompt()
                     # 1) tear down the old session (if any)
                     if last_sent_user is not None:
                         old_id = int(last_sent_user.split('_')[1])
@@ -157,6 +159,7 @@ def run_face_loop():
                     pending_unknown = False
                     names_seen.append(name)
                     enroll_prompt_sent = False
+                    clear_enroll_prompt()
 
                     # Automatic new view registration
                     # If face is recognized, but the embedding is slightly different (different angles), add it to list for future identification
@@ -180,6 +183,7 @@ def run_face_loop():
         else:
             # TODO:
             # no faces → try document pipeline
+            clear_enroll_prompt()
             result = doc_processor.process_document_pipeline(frame)
             if result and result["text"]:
                 print("📄 OCR Text:", result["text"])
