@@ -51,8 +51,8 @@ def start_session(face_id: int, stop_event: mp.Event):
         # clean = preprocess_text(text)
         # ctx.buffer_sentence(face_id, clean)
         # ctx.summarise_if_ready(face_id)
-
-        context_to_overlay(ctx)
+        # ctx["summary_recent"]
+        context_to_overlay("odlfo")
 
     print(f"ending session for user: {face_id}")
 
