@@ -30,6 +30,7 @@ def receive_enroll_response(confirm: bool):
         enroll_embedding(name, pending_enroll_emb)
         print(f"[receive_enroll_response] Enrolled pending user as: {name}")
         clear_enroll_prompt()
+        enroll_prompt_sent = False
     else:
         print("[receive_enroll_response] Enrollment canceled or no pending user.")
     pending_enroll_emb = None
@@ -39,6 +40,7 @@ def receive_enroll_response(confirm: bool):
 
 
 def run_face_loop():
+    global pending_enroll_emb, enroll_prompt_sent, consecutive_unknown_count
     pending_emb = None
     pending_unknown = False
     frame_id = 0
@@ -86,8 +88,10 @@ def run_face_loop():
                 name = match_embedding(emb) # Try to match face to any saved faces
 
                 # New face, start new contetx session
+                # global enroll_prompt_sent
                 if name != "Unknown" and name != last_sent_user:
                     clear_enroll_prompt()
+                    enroll_prompt_sent = False
                     # 1) tear down the old session (if any)
                     if last_sent_user is not None:
                         old_id = int(last_sent_user.split('_')[1])
@@ -138,7 +142,7 @@ def run_face_loop():
                                 del stop_events[old_id]
                                 del active_sessions[old_id]
 
-                        global pending_enroll_emb, enroll_prompt_sent
+                        global pending_enroll_emb
                         pending_enroll_emb = pending_emb
                         if not enroll_prompt_sent:
                             send_enroll_prompt()
@@ -184,6 +188,7 @@ def run_face_loop():
             # TODO:
             # no faces → try document pipeline
             clear_enroll_prompt()
+            enroll_prompt_sent = False
             result = doc_processor.process_document_pipeline(frame)
             if result and result["text"]:
                 print("📄 OCR Text:", result["text"])
