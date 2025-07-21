@@ -8,9 +8,9 @@ from context_memory_engine.start_session import start_session
 import cv2
 import multiprocessing as mp
 
-UNKNOWN_THRESHOLD = 8  # Must be unknown for X frames in a row
+UNKNOWN_THRESHOLD = 4  # Must be unknown for X frames in a row
 PROCESS_EVERY = 3 # Process one every N frames
-MISSING_THRESHOLD = 8  # Must be no face for X frames in a row
+MISSING_THRESHOLD = 4  # Must be no face for X frames in a row
 
 # Pending enrollment embedding (set when prompting unknown face)
 pending_enroll_emb = None
@@ -217,7 +217,7 @@ def run_face_loop():
         # Keyboard input: q to quit, e to enroll
         if key == ord('q'):
             break
-        elif key == ord('e') and pending_unknown and pending_emb is not None:
+        elif key == ord('y') and pending_unknown and pending_emb is not None:
             # Enroll as new person with next ID
             # all_ids = get_all_person_ids() # e.g. ["user_0","user_1",…]
             # nums = [int(pid.split("_")[1]) for pid in all_ids if pid.startswith("user_")]
