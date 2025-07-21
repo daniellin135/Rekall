@@ -6,12 +6,7 @@ from pathlib import Path
 import re
 from context_memory_engine.constants import ISO_FMT, BUFFER_LIMIT
 from collections import defaultdict, deque
-
-# ── NEW: lazy on‐disk load of tokenizer + model ──
-from transformers import AutoTokenizer, AutoModelForSeq2SeqLM, pipeline
-
 from pathlib import Path
-from transformers import AutoModelForSeq2SeqLM, pipeline
 
 # Make MODEL_DIR a Path so we can use "/" below:
 MODEL_DIR = Path(
@@ -20,10 +15,11 @@ MODEL_DIR = Path(
     "snapshots/a4f8f3ea906ed274767e9906dbaede7531d660ff"
 )
 from tokenizers import ByteLevelBPETokenizer
-from transformers import PreTrainedTokenizerFast, AutoModelForSeq2SeqLM, pipeline
 
 
 def llm_summarise(prompt):
+    from transformers import PreTrainedTokenizerFast, AutoModelForSeq2SeqLM, pipeline
+
     # after you’ve corrected MODEL_DIR as above:
     bpe_tokenizer = ByteLevelBPETokenizer(
         str(MODEL_DIR / "vocab.json"),
