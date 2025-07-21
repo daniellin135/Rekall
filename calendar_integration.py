@@ -64,6 +64,10 @@ def extract_event_from_text(text, person_id):
     if not status.hasDateOrTime:
         print("No datetime detected.")
         return None
+    
+    if not status.hasTime:
+        # text had no time component, so override with your default
+        start_dt = start_dt.replace(hour=9, minute=0, second=0)
 
     # Check if time specified (hour or minute non-zero)
     time_specified = (start_dt.hour != 0 or start_dt.minute != 0)
