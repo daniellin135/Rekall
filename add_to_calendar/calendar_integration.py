@@ -2,7 +2,7 @@ import uuid
 from datetime import datetime, timedelta
 import parsedatetime
 import re
-from google_calendar import create_calendar_event
+from add_to_calendar.google_calendar import create_calendar_event
 import json
 
 class CalendarEvent:
@@ -48,6 +48,8 @@ class EventQueue:
             choice = input().strip().lower()
 
             if choice == "":
+                with open("/Desktop/prompt.json", "w") as json_file:
+                    json.dump({}, json_file)
                 create_calendar_event(
                     summary=event.title,
                     description=event.description,
@@ -60,9 +62,10 @@ class EventQueue:
 
 def extract_event_from_text(text, person_id):
     print(f"Analyzing: {text}")
-    keywords = ['meet', 'call', 'appointment', 'schedule']
+    keywords = ['meet', 'call', 'appointment', 'schedule', 'exam', 'class', 'lecture', 'final', 'event']
     if not any(keyword in text.lower() for keyword in keywords):
         return None
+
 
     title = "Meeting"
     description = text
