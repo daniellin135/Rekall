@@ -2,10 +2,52 @@ from __future__ import annotations
 import json, sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
-from transformers import pipeline
+# from transformers import pipeline
 import re
+from context_memory_engine.constants import ISO_FMT, BUFFER_LIMIT
+from collections import defaultdict, deque
 
-from context_memory_engine.constants import ISO_FMT
+# ── NEW: lazy on‐disk load of tokenizer + model ──
+from transformers import AutoTokenizer, AutoModelForSeq2SeqLM, pipeline
+
+from pathlib import Path
+from transformers import AutoModelForSeq2SeqLM, pipeline
+
+# Make MODEL_DIR a Path so we can use "/" below:
+MODEL_DIR = Path(
+    "data/"
+    "models--sshleifer--distilbart-cnn-12-6/"
+    "snapshots/a4f8f3ea906ed274767e9906dbaede7531d660ff"
+)
+from tokenizers import ByteLevelBPETokenizer
+from transformers import PreTrainedTokenizerFast, AutoModelForSeq2SeqLM, pipeline
+
+# after you’ve corrected MODEL_DIR as above:
+bpe_tokenizer = ByteLevelBPETokenizer(
+    str(MODEL_DIR / "vocab.json"),
+    str(MODEL_DIR / "merges.txt"),
+)
+
+tokenizer = PreTrainedTokenizerFast(
+    tokenizer_object=bpe_tokenizer,
+    bos_token="<s>",
+    eos_token="</s>",
+    unk_token="<unk>",
+    pad_token="<pad>",
+    mask_token="<mask>",
+)
+
+model = AutoModelForSeq2SeqLM.from_pretrained(
+    str(MODEL_DIR),
+    local_files_only=True,
+)
+
+summarizer = pipeline(
+    "summarization",
+    model=model,
+    tokenizer=tokenizer,
+    framework="pt",
+)
 
 def llm_summarise(prompt):
     input_length = len(prompt.split())
@@ -17,6 +59,7 @@ def llm_summarise(prompt):
 
 class ContextEngine:
     def __init__(self):
+        # creates the db to store the face_id, and context
         self.db_path = Path("context.db")
         self.conn = sqlite3.connect(self.db_path)
         self.conn.execute(
@@ -26,38 +69,35 @@ class ContextEngine:
                )"""
         )
         self.conn.commit()
+        self._buffers = defaultdict(lambda: deque(maxlen=BUFFER_LIMIT))
+
+    def update_identity(self, face_id, fields):
+        ctx = self._load(face_id)
+        ident = ctx.setdefault("identity", {})
+        ident.update(fields)
+        if "first_seen" not in ident:
+            ident["first_seen"] = datetime.now(timezone.utc).strftime(ISO_FMT)
+        self._save(face_id, ctx)
 
     def buffer_sentence(self, face_id, sentence):
-        ctx = self._load(face_id)
-        history = ctx.setdefault("history", [])
-        history.append(sentence)
-        ctx["history"] = history
-        self._save(face_id, ctx)
+        self._buffers[face_id].append(sentence)
 
-    def summarize(self, face_id):
-        ctx = self._load(face_id)
-        history = ctx.get("history", [])
-        # Add period if missing for each sentence
-        sentences = [(s if re.search(r'[.!?]$', s) else s.strip() + '.') for s in history]
-        # Summarize recent
-        recent_utts = sentences
-        ctx["summary_recent"] = llm_summarise(" ".join(recent_utts))
-        # Summarize long
-        ctx["summary_long"] = ""
-        # ctx["summary_long"] = llm_summarise(" ".join(sentences))
-        self._save(face_id, ctx)
-        return {
-            "summary_recent": ctx["summary_recent"],
-            "summary_long": ctx["summary_long"],
-        }
+    def summarise_if_ready(self, face_id: str) -> None:
+        buf = self._buffers[face_id]
+        if len(buf) < BUFFER_LIMIT:
+            return
+        recent = self._summarise(list(buf))
+        buf.clear()
+        self._merge_recent(face_id, recent)
+        self._merge_long(face_id)
 
     def get_context(self, face_id):
         return self._load(face_id)
 
-    def close(self):
+    def close(self): 
         self.conn.close()
 
-    def _load(self, fid):
+    def _load(self, fid):  
         row = self.conn.execute(
             "SELECT ctx_json FROM person_ctx WHERE face_id=?", (fid,)
         ).fetchone()
@@ -71,3 +111,19 @@ class ContextEngine:
             (fid, json.dumps(ctx, ensure_ascii=False)),
         )
         self.conn.commit()
+
+    def _summarise(self, sentences):
+        return llm_summarise(sentences)
+
+    def _merge_recent(self, fid, recent):
+        ctx = self._load(fid)
+        ctx["summary_recent"] = recent
+        self._save(fid, ctx)
+
+    def _merge_long(self, fid):
+        ctx = self._load(fid)
+        rec = ctx.get("summary_recent")
+        long = ctx.get("summary_long", "")
+        prompt = (long+rec)
+        ctx["summary_long"] = llm_summarise(prompt)
+        self._save(fid, ctx)
