@@ -31,6 +31,6 @@ class DocumentProcessor:
     def process_document_pipeline(self):
         
         return {
-            "text": "ECE 457B Final Exam at 9:00am to 10:00am on August 8, 2025 MSE 446 Final Exam at 9:00am to 10:00am on August 14, 2025",
-            "structured_events":["ECE 457B Final Exam at 9:00am to 10:00am on August 8, 2025", "MSE 446 Final Exam at 9:00am to 10:00am on August 14, 2025"]
+            "text": "ECE 457B Final Exam at 9:00am to 10:00am on August 9, 2025 MSE 446 Final Exam at 9:00am to 10:00am on August 14, 2025",
+            "structured_events":["ECE 457B Final Exam at 9:00am to 10:00am on August 10, 2025", "MSE 446 Final Exam at 9:00am to 10:00am on August 14, 2025"]
         }
