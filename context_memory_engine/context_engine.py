@@ -22,34 +22,35 @@ MODEL_DIR = Path(
 from tokenizers import ByteLevelBPETokenizer
 from transformers import PreTrainedTokenizerFast, AutoModelForSeq2SeqLM, pipeline
 
-# after you’ve corrected MODEL_DIR as above:
-bpe_tokenizer = ByteLevelBPETokenizer(
-    str(MODEL_DIR / "vocab.json"),
-    str(MODEL_DIR / "merges.txt"),
-)
-
-tokenizer = PreTrainedTokenizerFast(
-    tokenizer_object=bpe_tokenizer,
-    bos_token="<s>",
-    eos_token="</s>",
-    unk_token="<unk>",
-    pad_token="<pad>",
-    mask_token="<mask>",
-)
-
-model = AutoModelForSeq2SeqLM.from_pretrained(
-    str(MODEL_DIR),
-    local_files_only=True,
-)
-
-summarizer = pipeline(
-    "summarization",
-    model=model,
-    tokenizer=tokenizer,
-    framework="pt",
-)
 
 def llm_summarise(prompt):
+    # after you’ve corrected MODEL_DIR as above:
+    bpe_tokenizer = ByteLevelBPETokenizer(
+        str(MODEL_DIR / "vocab.json"),
+        str(MODEL_DIR / "merges.txt"),
+    )
+
+    tokenizer = PreTrainedTokenizerFast(
+        tokenizer_object=bpe_tokenizer,
+        bos_token="<s>",
+        eos_token="</s>",
+        unk_token="<unk>",
+        pad_token="<pad>",
+        mask_token="<mask>",
+    )
+
+    model = AutoModelForSeq2SeqLM.from_pretrained(
+        str(MODEL_DIR),
+        local_files_only=True,
+    )
+
+    summarizer = pipeline(
+        "summarization",
+        model=model,
+        tokenizer=tokenizer,
+        framework="pt",
+    )
+
     input_length = len(prompt.split())
     max_length = max(14, input_length)  
     min_length = min(20, input_length) 
