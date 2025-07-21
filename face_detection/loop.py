@@ -141,6 +141,8 @@ def run_face_loop():
                         if not enroll_prompt_sent:
                             send_enroll_prompt()
                             enroll_prompt_sent = True
+                        
+                        last_sent_user = None
 
                         # if name != last_sent_user:
                         #     last_sent_user = "Unknown"
