@@ -14,40 +14,58 @@
 #     raise RuntimeError("Camera failed to open.")
 
 
+import threading, time, cv2
 from picamera2 import Picamera2
-import cv2
-import time
 
 class PiCameraStream:
     def __init__(self,
-                 resolution=(1280, 720),
+                 resolution=(640, 480),
+                 fps=5,
                  warmup_seconds=1.0):
         self.picam2 = Picamera2()
-        # 1) Use the video pipeline: still-mode sharpening/NR, but at video framerate
-        cfg = self.picam2.create_video_configuration(
-            main={"size": resolution}
+        self.fps = fps   # ← store it!
+        # NULL preview config → no windows, but buffers recycled
+        cfg = self.picam2.create_preview_configuration(
+            main={"size": resolution},
+            lores={"size": resolution},
+            display="lores",
+            buffer_count=2
         )
         self.picam2.configure(cfg)
-        # 2) Start & warm up auto-exposure
+        try:
+            self.picam2.set_controls({"FrameRate": float(fps)})
+        except Exception:
+            pass
         self.picam2.start()
-        # 3) Give it a moment to settle (auto‑exposure, etc.)
         time.sleep(warmup_seconds)
 
+        # background grab thread
+        self.frame = None
+        self.lock = threading.Lock()
+        self.running = True
+        self.thread = threading.Thread(target=self._capture_loop, daemon=True)
+        self.thread.start()
+
+    def _capture_loop(self):
+        interval = 1.0 / self.fps
+        while self.running:
+            rgb = self.picam2.capture_array()
+            bgr = cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
+            with self.lock:
+                self.frame = bgr
+            time.sleep(interval)
+
     def read(self):
-        """Capture one frame. Returns (True, BGR_frame)."""
-        rgb = self.picam2.capture_array()               # H×W×3 RGB
-        bgr = cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)      # convert for OpenCV
-        return True, bgr
+        with self.lock:
+            if self.frame is None:
+                return False, None
+            return True, self.frame.copy()
 
     def release(self):
-        """Stop the camera and clean up."""
+        self.running = False
+        self.thread.join()
         self.picam2.stop()
-        cv2.destroyAllWindows()
 
-def get_camera_stream(resolution=(1280, 720), warmup_seconds=1.0):
-    """
-    Returns a PiCameraStream using the video pipeline.
-    resolution: tuple(width, height) - lower for speed, higher for detail.
-    warmup_seconds: time for AE/AGC to settle.
-    """
-    return PiCameraStream(resolution, warmup_seconds)
+# helper factory to match your existing API
+def get_camera_stream(resolution=(640, 480), fps=5, warmup_seconds=1.0):
+    return PiCameraStream(resolution, fps, warmup_seconds)
