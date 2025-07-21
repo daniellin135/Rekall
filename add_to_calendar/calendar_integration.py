@@ -2,7 +2,8 @@ import uuid
 from datetime import datetime, timedelta
 import parsedatetime
 import re
-from add_to_calendar.google_calendar import create_calendar_event
+from google_calendar import create_calendar_event
+import json
 
 class CalendarEvent:
     def __init__(self, title, description, start_time, end_time, person_id):
@@ -36,17 +37,17 @@ class EventQueue:
                 return True
         return False
 
-    #TODO: change the button used to confirm to be the enter button
     def confirm_and_push_events(self):
         confirmed = []
         for event in self.queue:
-            print("\n--- Confirm Event ---")
-            print(f"Title: {event.title}")
-            print(f"Start: {event.start_time}")
-            print(f"End:   {event.end_time}")
-            print(f"Description: {event.description}")
-            choice = input("Add this event to Google Calendar? (y/n): ").strip().lower()
-            if choice == 'y':
+            out = {"Question": "Add this event to Google Calendar?", "Title": {event.title}, "Start": {event.start_time}, "End": {event.end_time}, "Description": {event.description}}
+
+            with open("/Desktop/prompt.json", "w") as json_file:
+                json.dump(out, json_file)
+
+            choice = input().strip().lower()
+
+            if choice == "":
                 create_calendar_event(
                     summary=event.title,
                     description=event.description,

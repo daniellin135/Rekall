@@ -1,5 +1,6 @@
 from typing import List
 from context_memory_engine.constants import JSON_FILE_PATH
+import json
 
 def context_to_overlay (ctx):
     bullets = []
@@ -10,4 +11,5 @@ def context_to_overlay (ctx):
 
     out = {"bullets": bullets[:2]}
 
-    return out
+    with open(JSON_FILE_PATH, "w") as json_file:
+        json.dump(out, json_file)
