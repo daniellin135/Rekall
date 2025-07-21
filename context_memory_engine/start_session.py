@@ -6,36 +6,36 @@ import sounddevice as sd
 from vosk import Model, KaldiRecognizer
 import multiprocessing as mp
 
-from context_memory_engine.preprocess_text import preprocess_text
+# from context_memory_engine.preprocess_text import preprocess_text
 from context_memory_engine.context_engine import ContextEngine
 from context_memory_engine.overlay import context_to_overlay
-from add_to_calendar.calendar_integration import add_calendar_event
+# from add_to_calendar.calendar_integration import add_calendar_event
 
 RATE, CHANS, REC_SEC = 16000, 1, 6
-MODEL = Model("vosk-model-small-en-us-0.15")
+# MODEL = Model("vosk-model-small-en-us-0.15")
 
-def stt(audio_bytes):
-    # converts audio to text
-    recognizer = KaldiRecognizer(MODEL, RATE)
-    recognizer.AcceptWaveform(audio_bytes)
-    result = json.loads(recognizer.Result())
-    return result.get("text", "")
+# def stt(audio_bytes):
+#     # converts audio to text
+#     recognizer = KaldiRecognizer(MODEL, RATE)
+#     recognizer.AcceptWaveform(audio_bytes)
+#     result = json.loads(recognizer.Result())
+#     return result.get("text", "")
 
-def record_once():
-    # capture a single audio clip
-    data = sd.rec(
-        int(REC_SEC * RATE),
-        samplerate=RATE,
-        channels=CHANS,
-        dtype="int16",
-        blocking=True
-    )
-    sd.wait()
-    return data.tobytes()
+# def record_once():
+#     # capture a single audio clip
+#     data = sd.rec(
+#         int(REC_SEC * RATE),
+#         samplerate=RATE,
+#         channels=CHANS,
+#         dtype="int16",
+#         blocking=True
+#     )
+#     sd.wait()
+#     return data.tobytes()
 
 def start_session(face_id: int, stop_event: mp.Event):
     print(f"starting session for user: {face_id}")
-    # ctx = ContextEngine()
+    ctx = ContextEngine()
 
     while not stop_event.is_set():
         a = 0
@@ -52,7 +52,7 @@ def start_session(face_id: int, stop_event: mp.Event):
         # ctx.buffer_sentence(face_id, clean)
         # ctx.summarise_if_ready(face_id)
 
-        # context_to_overlay(ctx.get_context(face_id))
+        context_to_overlay(ctx)
 
     print(f"ending session for user: {face_id}")
 
@@ -76,6 +76,9 @@ def start_session(face_id: int, stop_event: mp.Event):
 #         print("context:")
 #         print(ctx.get_context(face_id))
 
-#         context_to_overlay(ctx.get_context(face_id))
+        # context_to_overlay(ctx)
 
 # start_session(1)
+
+# ctx = ContextEngine()
+# print(ctx.get_context(0)['summary_recent'])

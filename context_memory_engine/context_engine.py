@@ -5,9 +5,9 @@ from pathlib import Path
 from transformers import pipeline
 import re
 
-from context_memory_engine.constants import ISO_FMT
+# from context_memory_engine.constants import ISO_FMT
 
-summarizer = pipeline("summarization", model="sshleifer/distilbart-cnn-12-6")
+# summarizer = pipeline("summarization", model="sshleifer/distilbart-cnn-12-6")
 
 def llm_summarise(prompt):
     input_length = len(prompt.split())
@@ -30,9 +30,9 @@ class ContextEngine:
 
     def buffer_sentence(self, face_id, sentence):
         ctx = self._load(face_id)
-        history = ctx.setdefault("history", [])
-        history.append(sentence)
-        ctx["history"] = history
+        # history = ctx.setdefault("history", [])
+        # history.append(sentence)
+        # ctx["history"] = history
         self._save(face_id, ctx)
 
     def summarize(self, face_id):

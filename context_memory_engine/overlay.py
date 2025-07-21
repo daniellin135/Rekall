@@ -9,7 +9,8 @@ def context_to_overlay (ctx):
     if ctx.get("summary_long"):
         bullets.append(ctx["summary_long"])
 
-    out = {"bullets": bullets[:2]}
+    # out = {"bullets": bullets[:2]}
+    out = ctx.get_context(0)['summary_recent']
 
     with open(JSON_FILE_PATH, "w") as json_file:
         json.dump(out, json_file)
