@@ -5,7 +5,7 @@ from pathlib import Path
 from transformers import pipeline
 import re
 
-from constants import ISO_FMT
+from context_memory_engine.constants import ISO_FMT
 
 summarizer = pipeline("summarization", model="sshleifer/distilbart-cnn-12-6")
 
