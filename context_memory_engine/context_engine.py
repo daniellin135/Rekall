@@ -7,12 +7,11 @@ import re
 
 from context_memory_engine.constants import ISO_FMT
 
-summarizer = pipeline("summarization", model="sshleifer/distilbart-cnn-12-6")
-
 def llm_summarise(prompt):
     input_length = len(prompt.split())
     max_length = max(14, input_length)  
     min_length = min(20, input_length) 
+    summarizer = pipeline("summarization", model="sshleifer/distilbart-cnn-12-6")
     result = summarizer(prompt, max_length=max_length, min_length=min_length, do_sample=False)
     return result[0]["summary_text"]
 

@@ -2,7 +2,7 @@ import uuid
 from datetime import datetime, timedelta
 import parsedatetime
 import re
-from google_calendar import create_calendar_event
+from add_to_calendar.google_calendar import create_calendar_event
 import json
 
 class CalendarEvent:
