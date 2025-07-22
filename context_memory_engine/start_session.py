@@ -8,14 +8,14 @@ import multiprocessing as mp
 
 from context_memory_engine.preprocess_text import preprocess_text
 from context_memory_engine.context_engine import ContextEngine
-from context_memory_engine.overlay import context_to_overlay
+from context_memory_engine.overlay import context_to_overlay, clear_context_to_overlay
 from add_to_calendar.calendar_integration import add_calendar_event
 
 RATE, CHANS, REC_SEC = 16000, 1, 6
-MODEL = Model("vosk-model-small-en-us-0.15")
 
 def stt(audio_bytes):
     # converts audio to text
+    MODEL = Model("vosk-model-small-en-us-0.15")
     recognizer = KaldiRecognizer(MODEL, RATE)
     recognizer.AcceptWaveform(audio_bytes)
     result = json.loads(recognizer.Result())
@@ -46,7 +46,7 @@ def start_session(face_id: int, stop_event: mp.Event):
         #     continue
 
         # # send the transcribed text to be processed for events/tasks that are added to google calendar
-        # add_calendar_event(text, face_id)
+        # add_calendar_event(["Meeting at 5:00PM on August 2 2025"], face_id)
 
         # clean = preprocess_text(text)
         # ctx.buffer_sentence(face_id, clean)
@@ -54,6 +54,7 @@ def start_session(face_id: int, stop_event: mp.Event):
 
         # context_to_overlay(ctx.get_context(face_id))
 
+    clear_context_to_overlay()
     print(f"ending session for user: {face_id}")
 
 # def start_session(face_id: int):

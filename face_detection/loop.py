@@ -7,6 +7,7 @@ from face_detection.document_pipeline import DocumentProcessor
 from context_memory_engine.start_session import start_session
 import cv2
 import multiprocessing as mp
+import json
 
 UNKNOWN_THRESHOLD = 4  # Must be unknown for X frames in a row
 PROCESS_EVERY = 3 # Process one every N frames
@@ -29,7 +30,8 @@ def receive_enroll_response(confirm: bool):
         name = f"user_{next_id}"
         enroll_embedding(name, pending_enroll_emb)
         print(f"[receive_enroll_response] Enrolled pending user as: {name}")
-        clear_enroll_prompt()
+        if enroll_prompt_sent: 
+            clear_enroll_prompt()
         enroll_prompt_sent = False
     else:
         print("[receive_enroll_response] Enrollment canceled or no pending user.")
@@ -90,7 +92,8 @@ def run_face_loop():
                 # New face, start new contetx session
                 # global enroll_prompt_sent
                 if name != "Unknown" and name != last_sent_user:
-                    clear_enroll_prompt()
+                    if enroll_prompt_sent: 
+                        clear_enroll_prompt()
                     enroll_prompt_sent = False
                     # 1) tear down the old session (if any)
                     if last_sent_user is not None:
@@ -163,7 +166,8 @@ def run_face_loop():
                     pending_unknown = False
                     names_seen.append(name)
                     enroll_prompt_sent = False
-                    clear_enroll_prompt()
+                    if enroll_prompt_sent: 
+                        clear_enroll_prompt()
 
                     # Automatic new view registration
                     # If face is recognized, but the embedding is slightly different (different angles), add it to list for future identification
@@ -187,7 +191,8 @@ def run_face_loop():
         else:
             # TODO:
             # no faces → try document pipeline
-            clear_enroll_prompt()
+            if enroll_prompt_sent: 
+                clear_enroll_prompt()
             enroll_prompt_sent = False
             result = doc_processor.process_document_pipeline(frame)
             if result and result["text"]:
@@ -218,13 +223,6 @@ def run_face_loop():
         if key == ord('q'):
             break
         elif key == ord('y') and pending_unknown and pending_emb is not None:
-            # Enroll as new person with next ID
-            # all_ids = get_all_person_ids() # e.g. ["user_0","user_1",…]
-            # nums = [int(pid.split("_")[1]) for pid in all_ids if pid.startswith("user_")]
-            # next_id = max(nums, default=-1) + 1
-            # name = f"user_{next_id}"
-            # enroll_embedding(name, pending_emb)
-            # print(f"Enrolled new person as: {name}")
             receive_enroll_response(True) # TODO: if this func returns true, then we enroll (enter this if statement) this should be called before this if statement
             pending_unknown = False
             pending_emb = None
@@ -234,6 +232,14 @@ def run_face_loop():
         evt.set()
     for process in active_sessions.values():
         process.join(timeout=1.0)
+
+    # Clear prompt file, for next run
+    out = {"Question": "", "Title": "", "Start": "", "End": "", "Description": ""}
+    json_pi = "home/rekall/Desktop/prompt.json"
+    json_local = "/Users/nehanmohammed/Desktop/prompt.json"
+    # with open(json_local, "w") as json_file:
+    with open(json_pi, "w") as json_file:
+        json.dump(out, json_file)
 
     # Clean up
     stream.release()

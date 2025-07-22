@@ -104,7 +104,7 @@ def create_calendar_event(summary, description, start_time=None, end_time=None):
                 print("Duplicate event detected. No new event created.")
                 return  # <-- This prevents further execution
 
-    event = {
+    event_body = {
         'summary': summary,
         'description': description,
         'start': {
@@ -121,7 +121,7 @@ def create_calendar_event(summary, description, start_time=None, end_time=None):
     try:
         event = service.events().insert(
             calendarId='primary',
-            body=event
+            body=event_body
         ).execute()
 
         print(f"Event created: {event.get('htmlLink')}")
@@ -138,12 +138,12 @@ def create_calendar_event(summary, description, start_time=None, end_time=None):
               return None
           # else it was deleted previously → recreate with a fresh ID
           print(f"Recreating deleted event: {summary} @ {start_time}")
-          event.pop('id', None)
-          event = service.events().insert(
+          event_body.pop('id', None)
+          recreated = service.events().insert(
               calendarId='primary',
-              body=event
+              body=event_body
           ).execute()
-          print(f"Event re-created: {event.get('htmlLink')}")
-          return event
+          print(f"Event re-created: {recreated.get('htmlLink')}")
+          return recreated
         else:
             raise

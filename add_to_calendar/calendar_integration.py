@@ -4,6 +4,10 @@ import parsedatetime
 import re
 from add_to_calendar.google_calendar import create_calendar_event
 import json
+import time
+import cv2
+from pynput import keyboard as pynput_keyboard
+import pytz
 
 class CalendarEvent:
     def __init__(self, title, description, start_time, end_time, person_id):
@@ -36,18 +40,52 @@ class EventQueue:
                (new_event.start_time <= event.start_time < new_event.end_time):
                 return True
         return False
+    
+    def detect_yes_or_no(self, time_threshold=5):
+        presses = []
+
+        def on_press(key):
+            try:
+                if key.char == 'y':
+                    presses.append(time.time())
+            except AttributeError:
+                pass
+
+        listener = pynput_keyboard.Listener(on_press=on_press)
+        listener.start()
+
+        print("Waiting for first 'y' keypress...")
+        start_time = time.time()
+
+        while time.time() - start_time < time_threshold:
+            if len(presses) == 1:
+                print("Got first 'y', waiting for possible second...")
+            if len(presses) == 2 and (presses[1] - presses[0]) < time_threshold:
+                listener.stop()
+                print("ACCEPTED")
+                return True  # double press (yy) = accept
+            time.sleep(0.1)
+
+        listener.stop()
+        return False  # single press or timeout = reject
 
     def confirm_and_push_events(self):
         confirmed = []
         for event in self.queue:
-            out = {"Question": "Add this event to Google Calendar?", "Title": {event.title}, "Start": {event.start_time}, "End": {event.end_time}, "Description": {event.description}}
-
-            with open("/Desktop/prompt.json", "w") as json_file:
+            print(f"trying to confirm event: {event}")
+            # Send out prompt for permission
+            out = {"Question": "Add this event to Google Calendar?", "Title": event.title, "Start": event.start_time.isoformat(), "End": event.end_time.isoformat(), "Description": event.description}
+            json_pi = "home/rekall/Desktop/prompt.json"
+            json_local = "/Users/nehanmohammed/Desktop/prompt.json"
+            # with open(json_local, "w") as json_file:
+            with open(json_pi, "w") as json_file:
                 json.dump(out, json_file)
 
-            choice = input().strip().lower()
+            accept_event = True # TODO: remove this when prompt is brought back                
+            # accept_event = self.detect_yes_or_no(time_threshold=5)
 
-            if choice == "":
+            if accept_event:
+                # send to calendar 
                 create_calendar_event(
                     summary=event.title,
                     description=event.description,
@@ -55,53 +93,97 @@ class EventQueue:
                     end_time=event.end_time
                 )
                 confirmed.append(event)
+
+            # clear prompt
+            out = {"Question": "", "Title": "", "Start": "", "End": "", "Description": ""}
+            json_pi = "home/rekall/Desktop/prompt.json"
+            json_local = "/Users/nehanmohammed/Desktop/prompt.json"
+            # with open(json_local, "w") as json_file:
+            with open(json_pi, "w") as json_file:
+                json.dump(out, json_file)
+
         self.queue.clear()
         return confirmed
 
 def extract_event_from_text(text, person_id):
     print(f"Analyzing: {text}")
-    keywords = ['meet', 'call', 'appointment', 'schedule']
+    keywords = ['meet', 'call', 'appointment', 'schedule', 'exam', 'class', 'lecture', 'final', 'event']
     if not any(keyword in text.lower() for keyword in keywords):
         return None
 
-    title = "Meeting"
+    # Extract title from before " at "
+    title_match = re.split(r"\bat\b", text, flags=re.IGNORECASE)
+    title = title_match[0].strip() if title_match else "Event"
     description = text
+
     cal = parsedatetime.Calendar(version=parsedatetime.VERSION_CONTEXT_STYLE)
     now = datetime.now()
+    tz = pytz.timezone("America/Toronto")
 
-    # Detect time range like "2 to 5 PM"
+    # Extract date phrase (e.g., "on August 10, 2025")
+    date_match = re.search(r'on\s+([A-Za-z]+\s+\d{1,2},\s+\d{4})', text, re.IGNORECASE)
+    date_phrase = date_match.group(1) if date_match else None
+
+    # Parse time range (e.g., "6:00pm to 8:00pm")
     time_range_match = re.search(
-        r'(\d{1,2}(?::\d{2})?)\s*(?:am|pm)?\s*(?:to|-)\s*(\d{1,2}(?::\d{2})?\s*(am|pm))',
+        r'(\d{1,2}(?::\d{2})?\s*(?:am|pm)?)\s*(?:to|-)\s*(\d{1,2}(?::\d{2})?\s*(?:am|pm))',
         text, re.IGNORECASE
     )
+
     if time_range_match:
-        start_phrase = time_range_match.group(1)
-        end_phrase = time_range_match.group(2)
-        print(f"Found time range: {start_phrase} to {end_phrase}")
-        start_dt, start_status = cal.parseDT(start_phrase, sourceTime=now)
-        end_dt, end_status = cal.parseDT(end_phrase, sourceTime=now)
+        start_time_phrase = time_range_match.group(1)
+        end_time_phrase = time_range_match.group(2)
+
+        full_start = f"{start_time_phrase} on {date_phrase}" if date_phrase else start_time_phrase
+        full_end = f"{end_time_phrase} on {date_phrase}" if date_phrase else end_time_phrase
+
+        start_dt, start_status = cal.parseDT(full_start, sourceTime=now)
+        end_dt, end_status = cal.parseDT(full_end, sourceTime=now)
+
         if start_status.hasDateOrTime and end_status.hasDateOrTime:
+            # Ensure timezone is set
+            if start_dt.tzinfo is None:
+                start_dt = tz.localize(start_dt)
+            else:
+                start_dt = start_dt.astimezone(tz)
+
+            if end_dt.tzinfo is None:
+                end_dt = tz.localize(end_dt)
+            else:
+                end_dt = end_dt.astimezone(tz)
+
+            print(f"Parsed start: {start_dt}, end: {end_dt}")
             return CalendarEvent(title, description, start_dt, end_dt, person_id)
 
-    # Detect duration like "2-hour" or "90-minute"
+    # Detect fixed duration
     duration_match = re.search(r'(\d+)(?:-|\s*)(hour|minute)s?', text, re.IGNORECASE)
     duration = None
     if duration_match:
-        value, unit = duration_match.groups()
-        value = int(value)
         duration = timedelta(hours=value) if "hour" in unit.lower() else timedelta(minutes=value)
         print(f"Found duration: {duration}")
 
-    # Fallback to parsedatetime full parsing
+    # Fallback: full parsing of whole text
     start_dt, status = cal.parseDT(text, sourceTime=now)
     if not status.hasDateOrTime:
         print("Failed to parse datetime.")
         return None
 
     end_dt = start_dt + (duration if duration else timedelta(hours=1))
-    print(f"Parsed start: {start_dt}, end: {end_dt}")
 
+    # Localize fallback times
+    if start_dt.tzinfo is None:
+        start_dt = tz.localize(start_dt)
+    else:
+        start_dt = start_dt.astimezone(tz)
+
+    if end_dt.tzinfo is None:
+        end_dt = tz.localize(end_dt)
+    else:
+        end_dt = end_dt.astimezone(tz)
+
+    print(f"Parsed fallback start: {start_dt}, end: {end_dt}")
     return CalendarEvent(title, description, start_dt, end_dt, person_id)
+
 
 def add_calendar_event(conversation, face_id):
     queue = EventQueue()
