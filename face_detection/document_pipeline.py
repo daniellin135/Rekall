@@ -1,6 +1,7 @@
 import cv2
 import pytesseract
 import spacy
+import numpy as np
 # import re
 # import parsedatetime
 from datetime import datetime, timedelta
@@ -14,12 +15,14 @@ class DocumentProcessor:
         self,
         nlp_model: str = "en_core_web_sm",
         qa_model: str = "distilbert-base-uncased-distilled-squad",
-        min_area: int = 50000
+        min_area: int = 50000,
+        white_thresh=0.8
     ):
         # one‑time loads
         self.nlp     = spacy.load(nlp_model)
         self.qa      = pipeline("question-answering", model=qa_model)
         self.min_area = min_area
+        self.white_thresh  = white_thresh
 
         # cache last OCR text
         self._last_text = None
@@ -46,22 +49,36 @@ class DocumentProcessor:
                 if area > best_area and area > self.min_area:
                     best_area, best_quad = area, approx
 
-        if best_quad is not None:
-            x,y,w,h = cv2.boundingRect(best_quad)
-            crop = frame[y:y+h, x:x+w]
-        else:
-            crop = frame
+        # if no decent quad → no paper in view
+        if best_quad is None:
+            return None
+
+        # 2) crop to that quad’s bounding box
+        x,y,w,h = cv2.boundingRect(best_quad)
+        crop    = frame[y:y+h, x:x+w]
+
+        # # 3) check “whiteness” ratio in crop
+        # hsv       = cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)
+        # # white in HSV: low saturation, high value
+        # mask_white = cv2.inRange(hsv,
+        #                  np.array([  0,   0, 200]),
+        #                  np.array([180,  30, 255]))
+        # white_frac = mask_white.sum() / (255 * crop.shape[0] * crop.shape[1])
+        # if white_frac < self.white_thresh:
+        #     # not enough white area → probably not a piece of paper
+        #     return None
 
         # 2) OCR 
         gray_crop = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
         text = pytesseract.image_to_string(gray_crop).strip()
-
+        # print(f"text from pytersseract is : {text}")
         text = {
             "text": "ECE 457B Final Exam at 9:00am to 10:00am on August 9, 2025 MSE 446 Final Exam at 9:00am to 10:00am on August 14, 2025",
             "structured_events":["ECE 457B Final Exam at 9:00am to 10:00am on August 10, 2025", "MSE 446 Final Exam at 9:00am to 10:00am on August 14, 2025"]
         }
         # skip if no text or same as last time
         if not text or text == self._last_text:
+        # if not text or text == self._last_text:
             return None
         self._last_text = text
 
