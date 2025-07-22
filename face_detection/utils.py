@@ -83,7 +83,7 @@ def send_enroll_prompt():
            "Start" : "",
            "End": "", 
            "Description": ""}
-    json_pi = "home/rekall/Desktop/prompt.json"
+    json_pi = "/home/rekall/Desktop/prompt.json"
     json_local = "/Users/nehanmohammed/Desktop/prompt.json"
     # with open(json_local, "w") as json_file:
     with open(json_pi, "w") as json_file:
@@ -97,7 +97,7 @@ def clear_enroll_prompt():
            "Start" : "",
            "End": "", 
            "Description": ""}
-    json_pi = "home/rekall/Desktop/prompt.json"
+    json_pi = "/home/rekall/Desktop/prompt.json"
     json_local = "/Users/nehanmohammed/Desktop/prompt.json"
     # with open(json_local, "w") as json_file:
     with open(json_pi, "w") as json_file:
