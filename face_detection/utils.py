@@ -85,8 +85,8 @@ def send_enroll_prompt():
            "Description": ""}
     json_pi = "home/rekall/Desktop/prompt.json"
     json_local = "/Users/nehanmohammed/Desktop/prompt.json"
-    with open(json_local, "w") as json_file:
-    # with open(json_pi, "w") as json_file:
+    # with open(json_local, "w") as json_file:
+    with open(json_pi, "w") as json_file:
         json.dump(out, json_file)
 
     print("Would you like to enroll this unknown user? Yes/No")
@@ -99,8 +99,8 @@ def clear_enroll_prompt():
            "Description": ""}
     json_pi = "home/rekall/Desktop/prompt.json"
     json_local = "/Users/nehanmohammed/Desktop/prompt.json"
-    with open(json_local, "w") as json_file:
-    # with open(json_pi, "w") as json_file:
+    # with open(json_local, "w") as json_file:
+    with open(json_pi, "w") as json_file:
         json.dump(out, json_file)
 
     # print("Cleared enrollment prompt")
