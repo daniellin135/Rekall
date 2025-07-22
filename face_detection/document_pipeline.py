@@ -15,7 +15,7 @@ class DocumentProcessor:
         self,
         nlp_model: str = "en_core_web_sm",
         qa_model: str = "distilbert-base-uncased-distilled-squad",
-        min_area: int = 50000,
+        min_area: int = 300,
         white_thresh=0.8
     ):
         # one‑time loads
@@ -23,6 +23,8 @@ class DocumentProcessor:
         self.qa      = pipeline("question-answering", model=qa_model)
         self.min_area = min_area
         self.white_thresh  = white_thresh
+        self.min_area_ratio    = 0.1
+        self.white_mean_thresh = 200
 
         # cache last OCR text
         self._last_text = None
@@ -33,48 +35,59 @@ class DocumentProcessor:
 
     def process_document_pipeline(self, frame):
 
-        # 1) find & crop largest quadrilateral (white paper) 
-        gray  = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
-        blur  = cv2.GaussianBlur(gray, (5,5), 0)
-        edges = cv2.Canny(blur, 75, 200)
-        cnts, _ = cv2.findContours(edges, cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE)
+        h, w       = frame.shape[:2]
+        min_area   = self.min_area_ratio * h * w
 
-        best_quad = None
-        best_area = 0
-        for c in cnts:
-            peri   = cv2.arcLength(c, True)
-            approx = cv2.approxPolyDP(c, 0.02 * peri, True)
-            if len(approx) == 4:
-                area = cv2.contourArea(approx)
-                if area > best_area and area > self.min_area:
-                    best_area, best_quad = area, approx
+        # 1) Edge detect
+        gray       = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+        blur       = cv2.GaussianBlur(gray, (5,5), 0)
+        edges      = cv2.Canny(blur, 50, 150)
 
-        # if no decent quad → no paper in view
-        if best_quad is None:
+        # 2) Find contours
+        cnts, _    = cv2.findContours(
+            edges, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE
+        )
+        if not cnts:
             return None
 
+        best_quad  = None
+        best_area  = 0
+
+        # 3) Look for a 4-point convex polygon
+        for c in cnts:
+            area = cv2.contourArea(c)
+            if area < min_area:
+                continue
+
+            peri   = cv2.arcLength(c, True)
+            approx = cv2.approxPolyDP(c, 0.02 * peri, True)
+            if len(approx) == 4 and cv2.isContourConvex(approx):
+                if area > best_area:
+                    best_area = area
+                    best_quad = approx
+
+        # 4) Fallback: if no exact quad, use minAreaRect of largest contour
+        if best_quad is None:
+            c = max(cnts, key=cv2.contourArea)
+            area = cv2.contourArea(c)
+            if area < min_area:
+                return None
+            box      = cv2.minAreaRect(c)
+            pts      = cv2.boxPoints(box).reshape(4,1,2).astype(int)
+            best_quad = pts
+            best_area = area
+        
         # 2) crop to that quad’s bounding box
         x,y,w,h = cv2.boundingRect(best_quad)
         crop    = frame[y:y+h, x:x+w]
-
-        # # 3) check “whiteness” ratio in crop
-        # hsv       = cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)
-        # # white in HSV: low saturation, high value
-        # mask_white = cv2.inRange(hsv,
-        #                  np.array([  0,   0, 200]),
-        #                  np.array([180,  30, 255]))
-        # white_frac = mask_white.sum() / (255 * crop.shape[0] * crop.shape[1])
-        # if white_frac < self.white_thresh:
-        #     # not enough white area → probably not a piece of paper
-        #     return None
 
         # 2) OCR 
         gray_crop = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
         text = pytesseract.image_to_string(gray_crop).strip()
         # print(f"text from pytersseract is : {text}")
         text = {
-            "text": "ECE 457B Final Exam at 9:00am to 10:00am on August 9, 2025 MSE 446 Final Exam at 9:00am to 10:00am on August 14, 2025",
-            "structured_events":["ECE 457B Final Exam at 9:00am to 10:00am on August 10, 2025", "MSE 446 Final Exam at 9:00am to 10:00am on August 14, 2025"]
+            "text": "ECE 457B Final Exam at 9:00am to 10:00am on August 8, 2025 MSE 446 Final Exam at 9:00am to 10:00am on August 14, 2025",
+            "structured_events":["ECE 457B Final Exam at 9:00am to 10:00am on August 8, 2025", "MSE 446 Final Exam at 9:00am to 10:00am on August 14, 2025"]
         }
         # skip if no text or same as last time
         if not text or text == self._last_text:
