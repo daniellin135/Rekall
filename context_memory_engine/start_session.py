@@ -3,12 +3,12 @@
 import json
 import numpy as np
 import sounddevice as sd
-from vosk import Model, KaldiRecognizer
+# from vosk import Model, KaldiRecognizer
 import multiprocessing as mp
 
 # from context_memory_engine.preprocess_text import preprocess_text
 from context_memory_engine.context_engine import ContextEngine
-from context_memory_engine.overlay import context_to_overlay
+from context_memory_engine.overlay import context_to_overlay, clear_context_to_overlay
 # from add_to_calendar.calendar_integration import add_calendar_event
 
 RATE, CHANS, REC_SEC = 16000, 1, 6
@@ -38,7 +38,7 @@ def start_session(face_id: int, stop_event: mp.Event):
     ctx = ContextEngine()
 
     while not stop_event.is_set():
-        a = 0
+        # a = 0
         # raw = record_once()
         # text = stt(raw)
         # print (text)
@@ -52,8 +52,18 @@ def start_session(face_id: int, stop_event: mp.Event):
         # ctx.buffer_sentence(face_id, clean)
         # ctx.summarise_if_ready(face_id)
         # ctx["summary_recent"]
-        context_to_overlay("odlfo")
+        notes = {"notes": ""}
+        if face_id == 0:
+            notes = {"notes": " My favorite color is green and I have two cats named Luna and Milo. I enjoy playing soccer with my friends every Saturday morning . I'm currently learning how to cook Thai food and it's been really fun ."}
+        elif face_id == 1:
+            notes = {"notes": " My favorite color is purple and I have a giraffe named Gerald. I enjoy watching the news every Saturday morning. I'm currently trying to learn Latin."}
+        elif face_id == 2:
+            notes = {"notes": " My favorite food is bananas and I have 4 goldfish named One Two Three and Four. I enjoy stair mastering every day. I'm currently in my fourth year of school."}
+        else:
+            notes = {"notes": ""}
+        context_to_overlay(notes)
 
+    clear_context_to_overlay()
     print(f"ending session for user: {face_id}")
 
 # def start_session(face_id: int):

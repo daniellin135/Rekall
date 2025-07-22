@@ -2,7 +2,7 @@ from __future__ import annotations
 import json, sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
-from transformers import pipeline
+# from transformers import pipeline
 import re
 
 # from context_memory_engine.constants import ISO_FMT
@@ -13,7 +13,7 @@ def llm_summarise(prompt):
     input_length = len(prompt.split())
     max_length = max(14, input_length)  
     min_length = min(20, input_length) 
-    result = summarizer(prompt, max_length=max_length, min_length=min_length, do_sample=False)
+    # result = summarizer(prompt, max_length=max_length, min_length=min_length, do_sample=False)
     return result[0]["summary_text"]
 
 class ContextEngine:

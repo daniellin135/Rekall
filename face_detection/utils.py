@@ -103,4 +103,4 @@ def clear_enroll_prompt():
     # with open(json_pi, "w") as json_file:
         json.dump(out, json_file)
 
-    print("Cleared enrollment prompt")
+    # print("Cleared enrollment prompt")
