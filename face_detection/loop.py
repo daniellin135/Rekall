@@ -12,15 +12,15 @@ from add_to_calendar.calendar_integration import add_calendar_event
 import time
 from multiprocessing.managers import BaseManager
 
-class KeyManager(BaseManager): pass 
-KeyManager.register('get_key_event')
-manager = KeyManager(address=('localhost',50000), authkey=b'abc')
-manager.connect()
-key_event = manager.get_key_event()
+# class KeyManager(BaseManager): pass 
+# KeyManager.register('get_key_event')
+# manager = KeyManager(address=('localhost',50000), authkey=b'abc')
+# manager.connect()
+# key_event = manager.get_key_event()
 
-UNKNOWN_THRESHOLD = 4  # Must be unknown for X frames in a row
+UNKNOWN_THRESHOLD = 3  # Must be unknown for X frames in a row
 PROCESS_EVERY = 3 # Process one every N frames
-MISSING_THRESHOLD = 4  # Must be no face for X frames in a row
+MISSING_THRESHOLD = 3  # Must be no face for X frames in a row
 REJECT_TIMEOUT     = 5.0
 
 # Pending enrollment embedding (set when prompting unknown face)
@@ -104,7 +104,7 @@ def run_face_loop():
                 if name != "Unknown" and name != last_sent_user:
                     if enroll_prompt_sent: 
                         clear_enroll_prompt()
-                    enroll_prompt_sent = False
+                        enroll_prompt_sent = False
                     # 1) tear down the old session (if any)
                     if last_sent_user is not None:
                         old_id = int(last_sent_user.split('_')[1])
@@ -176,9 +176,9 @@ def run_face_loop():
                     pending_emb = None
                     pending_unknown = False
                     names_seen.append(name)
-                    enroll_prompt_sent = False
                     if enroll_prompt_sent: 
                         clear_enroll_prompt()
+                        enroll_prompt_sent = False
 
                     # Automatic new view registration
                     # If face is recognized, but the embedding is slightly different (different angles), add it to list for future identification
@@ -219,7 +219,7 @@ def run_face_loop():
             # no faces → try document pipeline
             if enroll_prompt_sent: 
                 clear_enroll_prompt()
-            enroll_prompt_sent = False
+                enroll_prompt_sent = False
             result = doc_processor.process_document_pipeline(frame)
             if result and result["text"]:
                 print("📄 OCR Text:", result["text"])
@@ -242,12 +242,12 @@ def run_face_loop():
         # Keyboard input: q to quit, e to enroll
         if key == ord('q'):
             break
-        # elif key == ord('y') and pending_unknown and pending_emb is not None:
-        elif key_event.is_set() and pending_unknown and pending_emb is not None:
+        elif key == ord('y') and pending_unknown and pending_emb is not None:
+        # elif key_event.is_set() and pending_unknown and pending_emb is not None:
             receive_enroll_response(True) # TODO: if this func returns true, then we enroll (enter this if statement) this should be called before this if statement
             pending_unknown = False
             pending_emb = None
-            key_event.clear()
+            # key_event.clear()
 
     # Final cleanup on exit:
     for evt in stop_events.values():
