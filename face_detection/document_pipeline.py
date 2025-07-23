@@ -135,10 +135,11 @@ class DocumentProcessor:
         ocr = pytesseract.image_to_data(warp,
                                         output_type=pytesseract.Output.DICT,
                                         config="--psm 6")  # assume a block of text
-        words = [w for w in ocr["text"] if w.strip()]
+        # words = [w for w in ocr["text"] if w.strip()]
+        words = [w.strip() for w in ocr["text"] if re.search(r"\w{2,}", w)]
         char_count = sum(len(w) for w in words)
         print(f"words found: {words}")
-        has_text = (len(words) >= min_word_boxes) and (char_count >= min_char_count)
+        has_text = (len(words) >= min_word_boxes) and (char_count >= min_char_count) 
 
         full_text = ""
         text = ""
