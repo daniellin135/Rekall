@@ -2,18 +2,17 @@ import os
 from typing import Callable
 import re
 
-
 _DEF_MAX = 150 
 _DEF_MIN = 10
 _MODEL_NAME = os.getenv("CTX_SUM_MODEL", "sshleifer/distilbart-cnn-12-6")
 _PIPE: Callable[[str, int, int], str] | None = None
 
-def _hf_summarizer() -> Callable[[str, int, int], str]:
+def _hf_summarizer():
     from transformers import pipeline
 
     pipe = pipeline("summarization", model=_MODEL_NAME, tokenizer=_MODEL_NAME)
 
-    def _summ(text: str, max_len: int, min_len: int) -> str:
+    def _summ(text, max_len, min_len):
         res = pipe(text, max_length=max_len, min_length=min_len, do_sample=False)
         return res[0]["summary_text"].strip()
 

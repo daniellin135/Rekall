@@ -1,89 +1,100 @@
+"""
+Runs on the *local* device (Raspberry Pi / laptop).
+Records audio, calls the cloud Context-Engine, updates the overlay.
+"""
+
+from __future__ import annotations
 import json
-import numpy as np
 import multiprocessing as mp
+import os
+import tempfile
+import wave
 from pathlib import Path
-import wave, tempfile
 
-from context_memory_engine.stt_backend import init_stt_backend
-from context_memory_engine.context_engine import ContextEngine
-from context_memory_engine.overlay import context_to_overlay
-from context_memory_engine.context_engine import ContextEngine
+import numpy as np
+import requests
+import sounddevice as sd
+
 from context_memory_engine.overlay import context_to_overlay, clear_context_to_overlay
-from add_to_calendar.calendar_integration import add_calendar_event
+from add_to_calendar.calendar_integration import add_calendar_event 
 
-try:
-    import os
-    USE_OPENAI = bool(int(os.getenv("CTX_USE_OPENAI", "0")))
-except Exception:  
-    USE_OPENAI = False
-
-WHISPER_MODEL_SIZE = "small"  
-
+API_BASE = os.getenv("CTX_API_BASE", "https://ctx-engine.example.com")
 RATE, CHANS, REC_SEC = 16000, 1, 6 
-_STT = init_stt_backend(prefer_whisper=True)
 
-def _record_chunk(duration_s: float) -> np.ndarray:
-    import sounddevice as sd
-    frames = sd.rec(int(duration_s * RATE), samplerate=RATE, channels=CHANS, dtype="int16", blocking=True)
+def _record_chunk(duration_s: float = REC_SEC) -> np.ndarray:
+    frames = sd.rec(int(duration_s * RATE), samplerate=RATE,
+                    channels=CHANS, dtype="int16", blocking=True)
     sd.wait()
-    return frames.copy()  # shape (samples,1)
+    return frames.copy()       
 
-def _write_wav(path: Path, pcm16: np.ndarray):
-    with wave.open(str(path), 'wb') as wf:
+def _write_wav(path: Path, pcm16: np.ndarray) -> None:
+    with wave.open(str(path), "wb") as wf:
         wf.setnchannels(CHANS)
-        wf.setsampwidth(2)  # int16
+        wf.setsampwidth(2)       
         wf.setframerate(RATE)
         wf.writeframes(pcm16.tobytes())
 
-def start_session(face_id, stop_event: mp.Event):
-    print(f"starting session for user: {face_id}")
-    ctx = ContextEngine()
+def _upload_and_transcribe(pcm16: np.ndarray) -> str:
+    with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tmp:
+        _write_wav(Path(tmp.name), pcm16)
 
-    tmpf = tempfile.NamedTemporaryFile(suffix=f"_face{face_id}.wav", delete=False)
-    tmp_path = Path(tmpf.name)
-    tmpf.close()  
+    try:
+        with open(tmp.name, "rb") as fh:
+            resp = requests.post(
+                f"{API_BASE}/transcribe",
+                files={"audio": fh},
+                data={"rate": str(RATE)},
+                timeout=120,
+            )
+        resp.raise_for_status()
+        return resp.json()["text"].strip()
+    finally:
+        Path(tmp.name).unlink(missing_ok=True)
 
+
+def _get_context(face_id: int) -> dict:
+    resp = requests.post(f"{API_BASE}/context", json={"face_id": face_id}, timeout=30)
+    resp.raise_for_status()
+    return resp.json()
+
+
+def _add_session(face_id, text):
+    resp = requests.post(
+        f"{API_BASE}/add_session", json={"face_id": face_id, "text": text}, timeout=30
+    )
+    resp.raise_for_status()
+    return resp.json()
+
+def start_session(face_id: int, stop_event: mp.Event):
+    print(f"=== Starting session for face_id={face_id} ===")
+
+    context_to_overlay(_get_context(face_id))
     collected = []
 
     try:
-        print("displaying context for user")
-        context_to_overlay(ctx.get_context(face_id))
         while not stop_event.is_set():
-            chunk = _record_chunk(REC_SEC)
-            
-            collected.append(chunk.reshape(-1)) 
-            print("[record] captured chunk", len(collected))
-
-            # if (len(collected) == 3):
-            #     break
+            chunk = _record_chunk()
+            collected.append(chunk.reshape(-1))
+            print(f"[record] captured chunk #{len(collected)}")
 
         clear_context_to_overlay()
+
         if not collected:
             print("[session] no audio captured.")
             return
 
         pcm = np.concatenate(collected).astype(np.int16)
-        _write_wav(tmp_path, pcm)
-        print(f"[session] wrote temp wav: {tmp_path} ({pcm.shape[0]/RATE:.1f}s)")
+        print(f"[session] total duration {(pcm.shape[0] // RATE):.1f}s")
 
-        # Transcribe full session
-        text = _STT.transcribe(pcm, RATE).strip()
-        print("[session transcript]", text)
+        text = _upload_and_transcribe(pcm)
+        print("[transcript]", text or "<empty>")
 
-        add_calendar_event([text], face_id)
+        if text:
+            add_calendar_event([text], face_id)
 
-        ctx.add_conversation_session(face_id, text)
+        new_ctx = _add_session(face_id, text)
 
-        import json, pprint, os
-        pprint.pprint(ctx.get_context(face_id))
+        context_to_overlay(new_ctx)
+
     finally:
-        ctx.close()
-        print(f"ending session for user: {face_id}")
-        try:
-            tmp_path.unlink(missing_ok=True)
-        except Exception:
-            pass
-
-# if __name__ == "__main__":
-#     stop_evt = mp.Event()
-#     start_session(0, stop_evt) 
+        print(f"=== Ending session for face_id={face_id} ===")

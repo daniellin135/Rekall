@@ -5,12 +5,6 @@ import json
 last = ""
 
 def context_to_overlay (ctx):
-    # bullets = []
-    # if ctx.get("summary_recent"):
-    #     bullets.append(ctx["summary_recent"])
-    # if ctx.get("summary_long"):
-    #     bullets.append(ctx["summary_long"])
-
     out = {"notes": ctx['summary_long'],
            "notes2": ctx['summary_recent']}
 

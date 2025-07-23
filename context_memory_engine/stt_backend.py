@@ -9,7 +9,7 @@ except Exception:
 WHISPER_MODEL_SIZE = "small" 
 RATE, CHANS, REC_SEC = 16000, 1, 6 
 VOSK_DEFAULT_PATH = os.getenv("VOSK_MODEL_PATH",
-                              "/Users/thiendanbalsdon/.models/vosk-model-small-en-us-0.15")
+                              "/opt/models/vosk-small")
 
 class STTBackend:
     def transcribe(self, pcm16: np.ndarray, rate: int) -> str:  # mono int16
