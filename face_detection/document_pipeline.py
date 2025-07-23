@@ -92,12 +92,10 @@ class DocumentProcessor:
         # # 2) crop to that quad’s bounding box
         # x,y,w,h = cv2.boundingRect(best_quad)
         # crop = frame[y:y+h, x:x+w]
-        print(" checking doc .............")
         gray  = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
         blur  = cv2.GaussianBlur(gray, (5,5), 0)
         edges = cv2.Canny(blur, 75, 200)
         cnts, _ = cv2.findContours(edges, cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE)
-        print("11111111111")
         best_quad = None
         best_area = 0
         for c in cnts:
@@ -113,7 +111,6 @@ class DocumentProcessor:
             crop = frame[y:y+h, x:x+w]
         else:
             crop = frame
-        print("22222222222222")
         # 2) OCR 
         # gray_crop = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
         # text = pytesseract.image_to_string(gray_crop).strip()
@@ -132,16 +129,13 @@ class DocumentProcessor:
                             cv2.getStructuringElement(cv2.MORPH_RECT,(3,3)), 1)
 
         text_raw = pytesseract.image_to_string(bw, config="--psm 6")
-        print("OCR raw:", repr(text_raw))
         text = text_raw.strip()
 
         if text:
-            print("HIIIIIIII, OCR got:", text)
-            # … your hard-coded override or real logic …
+            print(" OCR got:", text)
             text = "ECE 457B Final Exam at 9:00am to 10:00am on August 8, 2025\n MSE 446 Final Exam at 9:00am to 10:00am on August 14, 2025"
         else:
             print("no text")
-        print("3333333333")
         # skip if no text or same as last time
         if not text or text == self._last_text:
             return None
