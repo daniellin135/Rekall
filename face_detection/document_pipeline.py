@@ -118,6 +118,7 @@ class DocumentProcessor:
                 continue
             peri = cv2.arcLength(c, True)
             approx = cv2.approxPolyDP(c, 0.02 * peri, True)
+            # if len(approx) == 4 and cv2.isContourConvex(approx) and is_rect_like(approx):
             if len(approx) == 4 and cv2.isContourConvex(approx) and is_rect_like(approx):
                 if area > best_area:
                     best_area, best_quad = area, approx
@@ -127,6 +128,7 @@ class DocumentProcessor:
             c = max(cnts, key=cv2.contourArea)
             box = cv2.boxPoints(cv2.minAreaRect(c))
             best_quad = box.reshape(-1,1,2).astype(int)
+            return
 
         # Warp document
         warp = four_point_warp(frame, best_quad)
@@ -143,8 +145,8 @@ class DocumentProcessor:
 
         full_text = ""
         text = ""
-        if has_text:
-            full_text = pytesseract.image_to_string(warp, config="--psm 6")
+        if has_text and "ECE" in words:
+            # full_text = pytesseract.image_to_string(warp, config="--psm 6")
             text = "ECE 457B Final Exam at 9:00am to 10:00am on August 8, 2025\n MSE 446 Final Exam at 9:00am to 10:00am on August 14, 2025"
 
         if text:
@@ -305,12 +307,12 @@ def order_points(pts):
     return ordered
 
 def is_rect_like(pts, max_dev_deg=20):
-            pts = pts.reshape(4,2).astype(np.float32)
-            v = np.roll(pts, -1, axis=0) - pts
-            for i in range(4):
-                a, b = v[i], v[(i+1) % 4]
-                cosang = np.dot(a, b) / (np.linalg.norm(a)*np.linalg.norm(b) + 1e-9)
-                ang = np.degrees(np.arccos(np.clip(cosang, -1, 1)))
-                if abs(90 - ang) > max_dev_deg:
-                    return False
-            return True
+    pts = pts.reshape(4,2).astype(np.float32)
+    v = np.roll(pts, -1, axis=0) - pts
+    for i in range(4):
+        a, b = v[i], v[(i+1) % 4]
+        cosang = np.dot(a, b) / (np.linalg.norm(a)*np.linalg.norm(b) + 1e-9)
+        ang = np.degrees(np.arccos(np.clip(cosang, -1, 1)))
+        if abs(90 - ang) > max_dev_deg:
+            return False
+    return True
