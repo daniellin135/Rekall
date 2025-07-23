@@ -37,7 +37,7 @@ SERVICE_ACCOUNT_FILE = "/home/rekall/Desktop/capstone/capstone-demo-466802-0fd27
 #     return service
 
 def get_calendar_service():
-    creds = Credentials.from_service_account_file(
+    creds = service_account.Credentials.from_service_account_file(
         SERVICE_ACCOUNT_FILE,
         scopes=SCOPES
     )
