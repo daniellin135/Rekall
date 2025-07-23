@@ -4,6 +4,7 @@ from datetime import timedelta, date
 import datetime
 import os.path
 from google.oauth2.credentials import Credentials
+from google.oauth2 import service_account
 from google_auth_oauthlib.flow import InstalledAppFlow
 from google.auth.transport.requests import Request
 from googleapiclient.discovery import build
@@ -13,26 +14,39 @@ import pytz
 import hashlib
 
 SCOPES = ['https://www.googleapis.com/auth/calendar.events']
+SERVICE_ACCOUNT_FILE = "/home/rekall/Desktop/capstone/capstone-demo-466802-0fd27bed3d1a.json"
+
+# def get_calendar_service():
+#     creds = None
+#     if os.path.exists('token.json'):
+#         creds = Credentials.from_authorized_user_file('token.json', SCOPES)
+
+#     if not creds or not creds.valid:
+#         if creds and creds.expired and creds.refresh_token:
+#             creds.refresh(Request())
+#         else:
+#             flow = InstalledAppFlow.from_client_secrets_file(
+#                 'credentials.json', SCOPES
+#             )
+#             creds = flow.run_local_server(port=8080, open_browser=False)
+
+#         with open('token.json', 'w') as token:
+#             token.write(creds.to_json())
+
+#     service = build('calendar', 'v3', credentials=creds)
+#     return service
 
 def get_calendar_service():
-    creds = None
-    if os.path.exists('token.json'):
-        creds = Credentials.from_authorized_user_file('token.json', SCOPES)
+    creds = Credentials.from_service_account_file(
+        SERVICE_ACCOUNT_FILE,
+        scopes=SCOPES
+    )
 
-    if not creds or not creds.valid:
-        if creds and creds.expired and creds.refresh_token:
-            creds.refresh(Request())
-        else:
-            flow = InstalledAppFlow.from_client_secrets_file(
-                'credentials.json', SCOPES
-            )
-            creds = flow.run_local_server(port=8080, open_browser=False)
-
-        with open('token.json', 'w') as token:
-            token.write(creds.to_json())
-
-    service = build('calendar', 'v3', credentials=creds)
-    return service
+    # creds = service_account.Credentials.from_service_account_file(
+    #     "/Users/nehanmohammed/Desktop/Capstone/capstone/capstone-demo-466802-0fd27bed3d1a.json",
+    #     scopes=SCOPES
+    # )
+    return build("calendar", "v3", credentials=creds)
 
 def is_duplicate_event(service, summary, start_time, end_time):
     tz = pytz.timezone('America/Toronto')
@@ -50,7 +64,8 @@ def is_duplicate_event(service, summary, start_time, end_time):
     time_max = end_time.isoformat()
 
     events_result = service.events().list(
-        calendarId='primary',
+        # calendarId='primary',
+        calendarId="nameerahrazi@gmail.com", #TODO: FIX THIS
         timeMin=time_min,
         timeMax=time_max,
         singleEvents=True,
@@ -85,7 +100,8 @@ def create_calendar_event(summary, description, start_time=None, end_time=None):
         end_time = end_time.replace(tzinfo=timezone.utc)
 
     events_result = service.events().list(
-        calendarId='primary',
+        # calendarId='primary',
+        calendarId="nameerahrazi@gmail.com", #TODO: FIX THIS
         timeMin=start_time.isoformat(),
         timeMax=end_time.isoformat(),
         singleEvents=True
@@ -120,7 +136,8 @@ def create_calendar_event(summary, description, start_time=None, end_time=None):
 
     try:
         event = service.events().insert(
-            calendarId='primary',
+            # calendarId='primary',
+            calendarId="nameerahrazi@gmail.com", #TODO: FIX THIS
             body=event_body
         ).execute()
 
@@ -140,7 +157,8 @@ def create_calendar_event(summary, description, start_time=None, end_time=None):
           print(f"Recreating deleted event: {summary} @ {start_time}")
           event_body.pop('id', None)
           recreated = service.events().insert(
-              calendarId='primary',
+            # calendarId='primary',
+            calendarId="nameerahrazi@gmail.com", #TODO: FIX THIS
               body=event_body
           ).execute()
           print(f"Event re-created: {recreated.get('htmlLink')}")
