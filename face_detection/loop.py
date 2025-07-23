@@ -30,7 +30,8 @@ def receive_enroll_response(confirm: bool):
         name = f"user_{next_id}"
         enroll_embedding(name, pending_enroll_emb)
         print(f"[receive_enroll_response] Enrolled pending user as: {name}")
-        clear_enroll_prompt()
+        if enroll_prompt_sent: 
+            clear_enroll_prompt()
         enroll_prompt_sent = False
     else:
         print("[receive_enroll_response] Enrollment canceled or no pending user.")
@@ -91,7 +92,8 @@ def run_face_loop():
                 # New face, start new contetx session
                 # global enroll_prompt_sent
                 if name != "Unknown" and name != last_sent_user:
-                    clear_enroll_prompt()
+                    if enroll_prompt_sent: 
+                        clear_enroll_prompt()
                     enroll_prompt_sent = False
                     # 1) tear down the old session (if any)
                     if last_sent_user is not None:
@@ -164,7 +166,8 @@ def run_face_loop():
                     pending_unknown = False
                     names_seen.append(name)
                     enroll_prompt_sent = False
-                    clear_enroll_prompt()
+                    if enroll_prompt_sent: 
+                        clear_enroll_prompt()
 
                     # Automatic new view registration
                     # If face is recognized, but the embedding is slightly different (different angles), add it to list for future identification
@@ -188,7 +191,8 @@ def run_face_loop():
         else:
             # TODO:
             # no faces → try document pipeline
-            clear_enroll_prompt()
+            if enroll_prompt_sent: 
+                clear_enroll_prompt()
             enroll_prompt_sent = False
             result = doc_processor.process_document_pipeline(frame)
             if result and result["text"]:

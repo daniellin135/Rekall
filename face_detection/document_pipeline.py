@@ -17,13 +17,13 @@ class DocumentProcessor:
     def __init__(
         self,
         nlp_model: str = "en_core_web_sm",
-        qa_model: str = "distilbert-base-uncased-distilled-squad",
+        # qa_model: str = "distilbert-base-uncased-distilled-squad",
         min_area: int = 300,
         white_thresh=0.8
     ):
         # one‑time loads
         self.nlp     = spacy.load(nlp_model)
-        self.qa      = pipeline("question-answering", model=qa_model)
+        # self.qa      = pipeline("question-answering", model=qa_model)
         self.min_area = min_area
         self.white_thresh  = white_thresh
         self.min_area_ratio    = 0.1
