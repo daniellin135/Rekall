@@ -92,7 +92,7 @@ class DocumentProcessor:
         # # 2) crop to that quad’s bounding box
         # x,y,w,h = cv2.boundingRect(best_quad)
         # crop = frame[y:y+h, x:x+w]
-
+        print(" checking doc .............")
         gray  = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
         blur  = cv2.GaussianBlur(gray, (5,5), 0)
         edges = cv2.Canny(blur, 75, 200)
