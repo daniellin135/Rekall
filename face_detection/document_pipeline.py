@@ -113,6 +113,7 @@ class DocumentProcessor:
             crop = frame[y:y+h, x:x+w]
         else:
             crop = frame
+        crop = frame
         print("22222222222222")
         # 2) OCR 
         gray_crop = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
