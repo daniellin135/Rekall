@@ -106,27 +106,28 @@ class DocumentProcessor:
                 if area > best_area and area > self.min_area:
                     best_area, best_quad = area, approx
 
-        if best_quad is not None:
-            x,y,w,h = cv2.boundingRect(best_quad)
-            crop = frame[y:y+h, x:x+w]
-        else:
+        if best_quad is None:
+            return  # no paper-shaped contour
+
+        x,y,w,h = cv2.boundingRect(best_quad)
+        crop = frame[y:y+h, x:x+w]
+
+        # — NEW: quick “whiteness” test —
+        gray_crop = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
+        # threshold to get white areas
+        _, bw = cv2.threshold(gray_crop, 200, 255, cv2.THRESH_BINARY)
+        white_frac = np.count_nonzero(bw == 255) / float(bw.size)
+
+        # skip OCR unless at least, say, 80% of the pixels are white
+        if white_frac < 0.2:
+            print(f"Too little white ({white_frac:.2%}), skipping")
             return
-        # 2) OCR 
-        # gray_crop = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
-        # text = pytesseract.image_to_string(gray_crop).strip()
 
-        # # TODO: FOR NOW HARD CODE, replace this later
-        # if(text):
-        #     print("HIIIIIIII")
-        #     text = "ECE 457B Final Exam at 9:00am to 10:00am on August 8, 2025\n MSE 446 Final Exam at 9:00am to 10:00am on August 14, 2025"
-        # else:
-        #     print("no text")
-
-        gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
-        _, bw = cv2.threshold(gray, 0, 255,
+        # — now run your OCR on the cleaned-up crop —
+        _, bw = cv2.threshold(gray_crop, 0, 255,
                             cv2.THRESH_BINARY + cv2.THRESH_OTSU)
         bw = cv2.morphologyEx(bw, cv2.MORPH_CLOSE,
-                            cv2.getStructuringElement(cv2.MORPH_RECT,(3,3)), 1)
+                            cv2.getStructuringElement(cv2.MORPH_RECT,(3,3)),1)
 
         text_raw = pytesseract.image_to_string(bw, config="--psm 6")
         text = text_raw.strip()
