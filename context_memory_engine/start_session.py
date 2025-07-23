@@ -18,7 +18,7 @@ import sounddevice as sd
 from context_memory_engine.overlay import context_to_overlay, clear_context_to_overlay
 from add_to_calendar.calendar_integration import add_calendar_event 
 
-API_BASE = os.getenv("CTX_API_BASE", "https://ctx-engine.example.com")
+API_BASE = os.getenv("CTX_API_BASE", "http://34.132.6.54:5000")
 RATE, CHANS, REC_SEC = 16000, 1, 6 
 
 def _record_chunk(duration_s: float = REC_SEC) -> np.ndarray:
