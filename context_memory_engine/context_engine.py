@@ -12,7 +12,8 @@ ISO_FMT = "%Y-%m-%dT%H:%M:%S%z"
 class ContextEngine:
     def __init__(self, db_path: str | Path = "context.db"):
         self.db_path = Path(db_path)
-        self.conn = sqlite3.connect(self.db_path)
+        # self.conn = sqlite3.connect(self.db_path)
+        self.conn = sqlite3.connect(self.db_path, check_same_thread=False)
         self._migrate()
 
     def _migrate(self):
