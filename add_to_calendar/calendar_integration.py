@@ -8,6 +8,13 @@ import time
 import cv2
 from pynput import keyboard as pynput_keyboard
 import pytz
+from multiprocessing.managers import BaseManager
+
+class KeyManager(BaseManager): pass 
+KeyManager.register('get_key_event')
+manager = KeyManager(address=('localhost',50000), authkey=b'abc')
+manager.connect()
+key_event = manager.get_key_event()
 
 class CalendarEvent:
     def __init__(self, title, description, start_time, end_time, person_id):
@@ -41,33 +48,57 @@ class EventQueue:
                 return True
         return False
     
-    def detect_yes_or_no(self, time_threshold=5):
+    def detect_yes_or_no(self, time_threshold=10):
         presses = []
-
-        def on_press(key):
-            try:
-                if key.char == 'y':
-                    presses.append(time.time())
-            except AttributeError:
-                pass
-
-        listener = pynput_keyboard.Listener(on_press=on_press)
-        listener.start()
-
-        print("Waiting for first 'y' keypress...")
         start_time = time.time()
 
-        while time.time() - start_time < time_threshold:
-            if len(presses) == 1:
-                print("Got first 'y', waiting for possible second...")
-            if len(presses) == 2 and (presses[1] - presses[0]) < time_threshold:
-                listener.stop()
-                print("ACCEPTED")
-                return True  # double press (yy) = accept
+        while time.time() - start_time < time_threshold: 
+            if key_event.is_set(): 
+                key_event.clear()
+                now = time.time()
+                presses.append(now)
+                print(f"detected 'y' presses at s")
+
+            if len(presses) == 2 and (presses[1] - presses[0]) < time_threshold: 
+                print("Double 'y' detected - ACCEPTED EVENT")
+                return True
+
             time.sleep(0.1)
 
-        listener.stop()
-        return False  # single press or timeout = reject
+        if len(presses) == 1: 
+            print("single 'y' detected - REJECTED EVENT")
+            return False
+        print("no 'y' presses detected - REJECTED EVENT")
+        return False
+
+        # presses = []
+
+        # def on_press(key):
+        #     try:
+        #         # if key.char == 'y':
+        #         if key_event.is_set():
+        #             presses.append(time.time())
+        #             key_event.clear()
+        #     except AttributeError:
+        #         pass
+
+        # listener = pynput_keyboard.Listener(on_press=on_press)
+        # listener.start()
+
+        # print("Waiting for first 'y' keypress...")
+        # start_time = time.time()
+
+        # while time.time() - start_time < time_threshold:
+        #     if len(presses) == 1:
+        #         print("Got first 'y', waiting for possible second...")
+        #     if len(presses) == 2 and (presses[1] - presses[0]) < time_threshold:
+        #         listener.stop()
+        #         print("ACCEPTED")
+        #         return True  # double press (yy) = accept
+        #     time.sleep(0.1)
+
+        # listener.stop()
+        # return False  # single press or timeout = reject
 
     def confirm_and_push_events(self):
         confirmed = []
@@ -81,8 +112,8 @@ class EventQueue:
             with open(json_pi, "w") as json_file:
                 json.dump(out, json_file)
 
-            accept_event = True # TODO: remove this when prompt is brought back                
-            # accept_event = self.detect_yes_or_no(time_threshold=5)
+            # accept_event = True # TODO: remove this when prompt is brought back                
+            accept_event = self.detect_yes_or_no(time_threshold=10)
 
             if accept_event:
                 # send to calendar 

@@ -10,6 +10,13 @@ import cv2
 import multiprocessing as mp
 from add_to_calendar.calendar_integration import add_calendar_event 
 import time
+from multiprocessing.managers import BaseManager
+
+class KeyManager(BaseManager): pass 
+KeyManager.register('get_key_event')
+manager = KeyManager(address=('localhost',50000), authkey=b'abc')
+manager.connect()
+key_event = manager.get_key_event()
 
 UNKNOWN_THRESHOLD = 4  # Must be unknown for X frames in a row
 PROCESS_EVERY = 3 # Process one every N frames
@@ -34,13 +41,12 @@ def receive_enroll_response(confirm: bool):
         name = f"user_{next_id}"
         enroll_embedding(name, pending_enroll_emb)
         print(f"[receive_enroll_response] Enrolled pending user as: {name}")
-        enroll_prompt_sent = False
     else:
         print("[receive_enroll_response] Enrollment canceled or no pending user.")
     if enroll_prompt_sent: 
-            clear_enroll_prompt()
+        clear_enroll_prompt()
+        enroll_prompt_sent = False
     pending_enroll_emb = None
-    enroll_prompt_sent = False
     consecutive_unknown_count = 0
 
 
@@ -194,20 +200,6 @@ def run_face_loop():
                     cv2.rectangle(frame, (x1, y1), (x2, y2), (0, 255, 0), 2)
                     cv2.putText(frame, name, (x1, y1 - 10), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 255, 0), 2)
         else:
-            # TODO:
-            # no faces → try document pipeline
-            if enroll_prompt_sent: 
-                clear_enroll_prompt()
-            enroll_prompt_sent = False
-            result = doc_processor.process_document_pipeline(frame)
-            if result and result["text"]:
-                print("📄 OCR Text:", result["text"])
-                print("🗓️ Structured events:", result["structured_events"])
-                # print("❓ Questions:", result["questions"])
-                # print("Scheduled links: ", result["scheduled_events"])
-                # optionally: fire QA or calendar reminders here…
-                # add_calendar_event(result["structured_events"], face_id="1")
-
             missing_user_count += 1
             if missing_user_count >= MISSING_THRESHOLD and last_sent_user:
                 old_id = int(last_sent_user.split("_")[1])
@@ -222,6 +214,21 @@ def run_face_loop():
                 last_sent_user = None
                 missing_user_count = 0
 
+
+            # TODO:
+            # no faces → try document pipeline
+            if enroll_prompt_sent: 
+                clear_enroll_prompt()
+            enroll_prompt_sent = False
+            result = doc_processor.process_document_pipeline(frame)
+            if result and result["text"]:
+                print("📄 OCR Text:", result["text"])
+                print("🗓️ Structured events:", result["structured_events"])
+                # print("❓ Questions:", result["questions"])
+                # print("Scheduled links: ", result["scheduled_events"])
+                # optionally: fire QA or calendar reminders here…
+                # add_calendar_event(result["structured_events"], face_id="1")
+
         cv2.imshow("Rekall View", frame)
         key = cv2.waitKey(10) & 0xFF
 
@@ -235,10 +242,12 @@ def run_face_loop():
         # Keyboard input: q to quit, e to enroll
         if key == ord('q'):
             break
-        elif key == ord('y') and pending_unknown and pending_emb is not None:
+        # elif key == ord('y') and pending_unknown and pending_emb is not None:
+        elif key_event.is_set() and pending_unknown and pending_emb is not None:
             receive_enroll_response(True) # TODO: if this func returns true, then we enroll (enter this if statement) this should be called before this if statement
             pending_unknown = False
             pending_emb = None
+            key_event.clear()
 
     # Final cleanup on exit:
     for evt in stop_events.values():
