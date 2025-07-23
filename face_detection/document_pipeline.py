@@ -121,7 +121,8 @@ class DocumentProcessor:
         # TODO: FOR NOW HARD CODE, replace this later
         if(text):
             text = "ECE 457B Final Exam at 9:00am to 10:00am on August 8, 2025\n MSE 446 Final Exam at 9:00am to 10:00am on August 14, 2025"
-        
+        else:
+            "no text"
         # skip if no text or same as last time
         if not text or text == self._last_text:
             return None
