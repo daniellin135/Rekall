@@ -110,7 +110,7 @@ class DocumentProcessor:
             x,y,w,h = cv2.boundingRect(best_quad)
             crop = frame[y:y+h, x:x+w]
         else:
-            crop = frame
+            return
         # 2) OCR 
         # gray_crop = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
         # text = pytesseract.image_to_string(gray_crop).strip()
