@@ -2,6 +2,7 @@ import os
 import lmdb
 import hnswlib
 import numpy as np
+import json
 
 DB_PATH = "face_db.lmdb"
 IDX_PATH = "faces.idx"
@@ -77,4 +78,29 @@ def send_user_id(user_id):
     receive_user_id(user_id)
 
 def send_enroll_prompt():
+    out = {"Question": "Would you like to enroll this unknown user? Press button if YES",
+           "Title": "",
+           "Start" : "",
+           "End": "", 
+           "Description": ""}
+    json_pi = "/home/rekall/Desktop/prompt.json"
+    json_local = "/Users/nehanmohammed/Desktop/prompt.json"
+    # with open(json_local, "w") as json_file:
+    with open(json_pi, "w") as json_file:
+        json.dump(out, json_file)
+
     print("Would you like to enroll this unknown user? Yes/No")
+
+def clear_enroll_prompt():
+    out = {"Question": "",
+           "Title": "",
+           "Start" : "",
+           "End": "", 
+           "Description": ""}
+    json_pi = "/home/rekall/Desktop/prompt.json"
+    json_local = "/Users/nehanmohammed/Desktop/prompt.json"
+    # with open(json_local, "w") as json_file:
+    with open(json_pi, "w") as json_file:
+        json.dump(out, json_file)
+
+    # print("Cleared enrollment prompt")

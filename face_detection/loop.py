@@ -2,20 +2,24 @@ from face_detection.camera import get_camera_stream
 from face_detection.detection_mtcnn import FaceDetector
 from face_detection.recognition import FaceEmbedder
 from face_detection.matcher import match_embedding, cosine_similarity, is_consistent
-from face_detection.utils  import enroll_embedding, get_all_person_ids, _index, get_person_indices, send_enroll_prompt
+from face_detection.utils  import enroll_embedding, get_all_person_ids, _index, get_person_indices, send_enroll_prompt, clear_enroll_prompt
 from face_detection.document_pipeline import DocumentProcessor
 from context_memory_engine.start_session import start_session
 import cv2
 import multiprocessing as mp
+from add_to_calendar.calendar_integration import add_calendar_event 
+import time
 
-UNKNOWN_THRESHOLD = 8  # Must be unknown for X frames in a row
+UNKNOWN_THRESHOLD = 4  # Must be unknown for X frames in a row
 PROCESS_EVERY = 3 # Process one every N frames
-MISSING_THRESHOLD = 8  # Must be no face for X frames in a row
+MISSING_THRESHOLD = 4  # Must be no face for X frames in a row
+REJECT_TIMEOUT     = 5.0
 
 # Pending enrollment embedding (set when prompting unknown face)
 pending_enroll_emb = None
 enroll_prompt_sent = False
 consecutive_unknown_count = 0
+prompt_sent_time     = None
 
 def receive_enroll_response(confirm: bool):
     # From AR overlay module when user clicks 'Yes' or 'No' on enroll prompt.
@@ -29,8 +33,11 @@ def receive_enroll_response(confirm: bool):
         name = f"user_{next_id}"
         enroll_embedding(name, pending_enroll_emb)
         print(f"[receive_enroll_response] Enrolled pending user as: {name}")
+        enroll_prompt_sent = False
     else:
         print("[receive_enroll_response] Enrollment canceled or no pending user.")
+    if enroll_prompt_sent: 
+            clear_enroll_prompt()
     pending_enroll_emb = None
     enroll_prompt_sent = False
     consecutive_unknown_count = 0
@@ -38,6 +45,7 @@ def receive_enroll_response(confirm: bool):
 
 
 def run_face_loop():
+    global pending_enroll_emb, enroll_prompt_sent, consecutive_unknown_count, prompt_sent_time
     pending_emb = None
     pending_unknown = False
     frame_id = 0
@@ -85,7 +93,11 @@ def run_face_loop():
                 name = match_embedding(emb) # Try to match face to any saved faces
 
                 # New face, start new contetx session
+                # global enroll_prompt_sent
                 if name != "Unknown" and name != last_sent_user:
+                    if enroll_prompt_sent: 
+                        clear_enroll_prompt()
+                    enroll_prompt_sent = False
                     # 1) tear down the old session (if any)
                     if last_sent_user is not None:
                         old_id = int(last_sent_user.split('_')[1])
@@ -136,11 +148,14 @@ def run_face_loop():
                                 del stop_events[old_id]
                                 del active_sessions[old_id]
 
-                        global pending_enroll_emb, enroll_prompt_sent
+                        global pending_enroll_emb
                         pending_enroll_emb = pending_emb
                         if not enroll_prompt_sent:
                             send_enroll_prompt()
+                            prompt_sent_time = time.time()
                             enroll_prompt_sent = True
+                        
+                        last_sent_user = None
 
                         # if name != last_sent_user:
                         #     last_sent_user = "Unknown"
@@ -155,6 +170,8 @@ def run_face_loop():
                     pending_unknown = False
                     names_seen.append(name)
                     enroll_prompt_sent = False
+                    if enroll_prompt_sent: 
+                        clear_enroll_prompt()
 
                     # Automatic new view registration
                     # If face is recognized, but the embedding is slightly different (different angles), add it to list for future identification
@@ -178,13 +195,17 @@ def run_face_loop():
         else:
             # TODO:
             # no faces → try document pipeline
+            if enroll_prompt_sent: 
+                clear_enroll_prompt()
+            enroll_prompt_sent = False
             result = doc_processor.process_document_pipeline(frame)
             if result and result["text"]:
                 print("📄 OCR Text:", result["text"])
                 print("🗓️ Structured events:", result["structured_events"])
-                print("❓ Questions:", result["questions"])
-                print("Scheduled links: ", result["scheduled_events"])
+                # print("❓ Questions:", result["questions"])
+                # print("Scheduled links: ", result["scheduled_events"])
                 # optionally: fire QA or calendar reminders here…
+                # add_calendar_event(result["structured_events"], face_id="1")
 
             missing_user_count += 1
             if missing_user_count >= MISSING_THRESHOLD and last_sent_user:
@@ -203,17 +224,17 @@ def run_face_loop():
         cv2.imshow("Rekall View", frame)
         key = cv2.waitKey(10) & 0xFF
 
+        # TODO: FIX THIS so that if they reject the face, we don't immediately ask to add them again since theyre still unkown
+        # if enroll_prompt_sent and prompt_sent_time is not None:
+        #     if time.time() - prompt_sent_time > REJECT_TIMEOUT:
+        #         receive_enroll_response(False)
+        #         pending_unknown = False
+        #         pending_emb     = None
+
         # Keyboard input: q to quit, e to enroll
         if key == ord('q'):
             break
-        elif key == ord('e') and pending_unknown and pending_emb is not None:
-            # Enroll as new person with next ID
-            # all_ids = get_all_person_ids() # e.g. ["user_0","user_1",…]
-            # nums = [int(pid.split("_")[1]) for pid in all_ids if pid.startswith("user_")]
-            # next_id = max(nums, default=-1) + 1
-            # name = f"user_{next_id}"
-            # enroll_embedding(name, pending_emb)
-            # print(f"Enrolled new person as: {name}")
+        elif key == ord('y') and pending_unknown and pending_emb is not None:
             receive_enroll_response(True) # TODO: if this func returns true, then we enroll (enter this if statement) this should be called before this if statement
             pending_unknown = False
             pending_emb = None

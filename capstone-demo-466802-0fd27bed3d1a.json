@@ -1,0 +1,13 @@
+{
+  "type": "service_account",
+  "project_id": "capstone-demo-466802",
+  "private_key_id": "0fd27bed3d1a12279cbb99cb4b991a4aec9b583a",
+  "private_key": "-----BEGIN PRIVATE KEY-----\nMIIEvgIBADANBgkqhkiG9w0BAQEFAASCBKgwggSkAgEAAoIBAQCzeVUK1zEMOqAc\nilSdzxq7gO0GMik6Aytw63yTOuhx7gmMVKwVjDstb5KuZBmlsbF9KosJ7nDFdLrq\nnbBY7PYCA6zjemmWiJ8G+7ZNOEjl8LTwkaxILBsXwI77O6dnft73n3tYRnxMrfr+\nNlzd1EP0RJQiooRoczYMdgY+4CQfZpjFl4AK7PVlARfjapo4CeYPXu25nTNweavP\nJJWaRJTWxykkUAugQsnfc0j67ck3j7LJBkYmqDCbr9UDCQOvVwxunCdP6JSHdQa8\nsMSa/DxfVsS4shRkvSJBLGUKTDKPsHNim0te0Vxl2D4lUrvqq53MjzKrOLG1VycX\n7Ht2mYU7AgMBAAECggEAKy1A6tM7XwRJmaQj2DVHap2JKEjwBx9VF5znguoUmrgX\n/vUt0x9B61vgr2iwjN6zYvfVrEV7Rt2ezCu0jagwROrKcI12Ent6uqzavjgQvZTL\niuaYymImAHBYVZOT4f+xN2RcQa/vXmkqrXa5n7pdwMmw06ZCcXhqI9RPC1hUCGN4\nmVPRT0yb9W5roG3yEDoSYrJkf8FvKHvOZyQl2Iz0do7fBZ2Wq2sZLM2JhxZDZlvR\nhHYaG33K/MKIhi9Ly8/v3SFCMfIjBs75Q8WL/m2lHVTrWBGNBpa1+lZgU3LR1DSO\n8GHsl9el3a20PoJCrjypJamoStinvW1qTN4DMXEDeQKBgQDfyo+lLtD32erZX1QI\npp0fNDawHGE08paVJ/0EleCzIy3THW0uUnLcWSlGlP9SV8YhYkTNnyHX8zkFmmfJ\nJYM9GtuDudFIUWTBjTmoN+XqDVU4QykzavjmYb9BIBPr9/TYqGMB1NOdxNaYdDRg\ntsKSm/96I2ZelJIX1DSIAb6JcwKBgQDNTe4JMrwdduoYUBaPhPgOOrkxZLsXHc4x\ngGmP0gz7MYDGvnvaQmjWfnnF6+4uL/x9NMjZcj90w2zcReCkdVtej3ZAkeu8AOdc\nLEccMU9/0yVpyxz/uecaBqpRiRaF0asKVUbkjptQFRl7/e1sUQrA5n3YO6/1MiQK\nyWJdcadDGQKBgHnVjlRwY2W75qZGxroa8wlM5MUF/knUE/TKG25GplkAOu9nYsxI\nKK4bgGQjs8jBbmU4WZrUGpm1mYKaaAxS9trqZz2UiQJlBYR1/UC+hdXhQlbqAWEz\nyKOr7XJoI1Bg4pSdP6F8m2SWB/phsS5B8TXd5b05zn6JRevhJGQzBudPAoGBAJBF\nYS7pjjQOanbnYNM+F6q4LYe+R5L5CPrUSFoeu6yRnvMKzLIV1OJWQnCJWPjwE7hQ\nrYvQszL0Wb15BWHMbobGvcymPkgBQpQNMXNoW3tx/2qWpyw1kWdCo9FkSoWDT3SV\ndJoMdKwUB7KQQJXLZYkk7+5SE1Z1A8rotc0Anw+RAoGBANCisy0WxbBIEffX9Thy\nBeY0OUfhCsMLqBZVOz1hxZSdfu+8DJTFa0Synht1yCDN0m6mlp4FaYbZ4vXe65+c\ngU5630IwCuNng28MVJGCn/X21aQMsVwL/FTAPFznY2E9tqU5FrFtw9Yg9BzEgV0p\n/2fmDvq07iEWRUyHNbnUBbuY\n-----END PRIVATE KEY-----\n",
+  "client_email": "rekall-user@capstone-demo-466802.iam.gserviceaccount.com",
+  "client_id": "114703701845471209884",
+  "auth_uri": "https://accounts.google.com/o/oauth2/auth",
+  "token_uri": "https://oauth2.googleapis.com/token",
+  "auth_provider_x509_cert_url": "https://www.googleapis.com/oauth2/v1/certs",
+  "client_x509_cert_url": "https://www.googleapis.com/robot/v1/metadata/x509/rekall-user%40capstone-demo-466802.iam.gserviceaccount.com",
+  "universe_domain": "googleapis.com"
+}

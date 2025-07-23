@@ -1,5 +1,8 @@
 from typing import List
-from constants import JSON_FILE_PATH
+from context_memory_engine.constants import JSON_FILE_PATH
+import json
+
+last = ""
 
 def context_to_overlay (ctx):
     bullets = []
@@ -8,6 +11,19 @@ def context_to_overlay (ctx):
     if ctx.get("summary_long"):
         bullets.append(ctx["summary_long"])
 
-    out = {"bullets": bullets[:2]}
+    global last
+    out = {"notes" : bullets}
+    if out == last:
+        return       # skip writing, it’s identical
+    last = out
 
-    return out
+    with open(JSON_FILE_PATH, "w") as json_file:
+    # with open("/Users/nehanmohammed/Desktop/context.json", "w") as json_file:
+        json.dump(out, json_file)
+
+def clear_context_to_overlay():
+    out = {"notes": ""}
+
+    with open(JSON_FILE_PATH, "w") as json_file:
+    # with open("/Users/nehanmohammed/Desktop/context.json", "w") as json_file:
+        json.dump(out, json_file)

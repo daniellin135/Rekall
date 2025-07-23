@@ -4,7 +4,7 @@ from pathlib import Path
 from typing import Dict, Any, List
 import re
 
-from summarization_backend import summarise_text
+from context_memory_engine.summarization_backend import summarise_text
 
 ISO_FMT = "%Y-%m-%dT%H:%M:%S%z"
 
