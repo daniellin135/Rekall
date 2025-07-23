@@ -5,7 +5,7 @@ import numpy as np
 import re
 import parsedatetime
 from datetime import datetime, timedelta
-from transformers import pipeline
+# from transformers import pipeline
 from add_to_calendar.google_calendar import create_calendar_event
 from dateutil.parser import parse as dtparse
 from add_to_calendar.calendar_integration import add_calendar_event
@@ -16,13 +16,13 @@ class DocumentProcessor:
 
     def __init__(
         self,
-        nlp_model: str = "en_core_web_sm",
+        # nlp_model: str = "en_core_web_sm",
         # qa_model: str = "distilbert-base-uncased-distilled-squad",
         min_area: int = 300,
         white_thresh=0.8
     ):
         # one‑time loads
-        self.nlp     = spacy.load(nlp_model)
+        # self.nlp     = spacy.load(nlp_model)
         # self.qa      = pipeline("question-answering", model=qa_model)
         self.min_area = min_area
         self.white_thresh  = white_thresh
@@ -129,7 +129,8 @@ class DocumentProcessor:
         self._last_text = text
 
         # 3) Named entities & questions
-        ents = [(e.text, e.label_) for e in self.nlp(text).ents]
+        ents = []
+        # ents = [(e.text, e.label_) for e in self.nlp(text).ents]
         questions = [line for line in text.split("\n") if line.strip().endswith("?")]
 
         # 4) extract and normalize dates
@@ -175,11 +176,11 @@ class DocumentProcessor:
             return None  # still nothing
 
         matches = []
-        for ent in self.nlp(text).ents:
-            if ent.label_ in ("DATE","CARDINAL"):
-                iso = _parse_date(ent.text)
-                if iso:
-                    matches.append((iso, ent.text))
+        # for ent in self.nlp(text).ents:
+        #     if ent.label_ in ("DATE","CARDINAL"):
+        #         iso = _parse_date(ent.text)
+        #         if iso:
+        #             matches.append((iso, ent.text))
 
         # 5) build structured_events
         lines = [l.strip() for l in text.split("\n") if l.strip()]
@@ -233,9 +234,9 @@ class DocumentProcessor:
             # if cal_event:
             #     # grab the HTML link for feedback
             #     scheduled_links.append(cal_event.get("htmlLink"))
-            events = ["ECE 457B Final Exam at 9:00am to 10:00am on August 8, 2025", 
-                      "MSE 446 Final Exam at 9:00am to 10:00am on August 14, 2025"]
-            add_calendar_event(events, -1)
+        events = ["ECE 457B Final Exam at 9:00am to 10:00am on August 8, 2025", 
+                    "MSE 446 Final Exam at 9:00am to 10:00am on August 14, 2025"]
+        add_calendar_event(events, -1)
 
         return {
             "text": text,
