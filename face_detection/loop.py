@@ -5,6 +5,7 @@ from face_detection.matcher import match_embedding, cosine_similarity, is_consis
 from face_detection.utils  import enroll_embedding, get_all_person_ids, _index, get_person_indices, send_enroll_prompt, clear_enroll_prompt
 from face_detection.document_pipeline import DocumentProcessor
 from context_memory_engine.start_session import start_session
+from context_memory_engine.overlay import clear_context_to_overlay
 import cv2
 import multiprocessing as mp
 from add_to_calendar.calendar_integration import add_calendar_event 
@@ -244,6 +245,8 @@ def run_face_loop():
         evt.set()
     for process in active_sessions.values():
         process.join(timeout=1.0)
+
+    clear_context_to_overlay()
 
     # Clean up
     stream.release()

@@ -1,6 +1,5 @@
 import json
 import numpy as np
-import sounddevice as sd
 import multiprocessing as mp
 from pathlib import Path
 import wave, tempfile
@@ -24,11 +23,9 @@ RATE, CHANS, REC_SEC = 16000, 1, 6
 _STT = init_stt_backend(prefer_whisper=True)
 
 def _record_chunk(duration_s: float) -> np.ndarray:
-    print("in record")
+    import sounddevice as sd
     frames = sd.rec(int(duration_s * RATE), samplerate=RATE, channels=CHANS, dtype="int16", blocking=True)
-    print("got frames")
     sd.wait()
-    print("after wait")
     return frames.copy()  # shape (samples,1)
 
 def _write_wav(path: Path, pcm16: np.ndarray):
@@ -52,13 +49,9 @@ def start_session(face_id, stop_event: mp.Event):
         print("displaying context for user")
         context_to_overlay(ctx.get_context(face_id))
         while not stop_event.is_set():
-            print("trying to record: ")
-            print(sd.query_devices())
             chunk = _record_chunk(REC_SEC)
             
-            print("RECORDED ")
             collected.append(chunk.reshape(-1)) 
-            print("COLLECTED ")
             print("[record] captured chunk", len(collected))
 
             # if (len(collected) == 3):
@@ -77,20 +70,19 @@ def start_session(face_id, stop_event: mp.Event):
         text = _STT.transcribe(pcm, RATE).strip()
         print("[session transcript]", text)
 
-        add_calendar_event(text, face_id)
+        add_calendar_event([text], face_id)
 
         ctx.add_conversation_session(face_id, text)
 
-        # import json, pprint, os
-        # pprint.pprint(ctx.get_context(0))
-
+        import json, pprint, os
+        pprint.pprint(ctx.get_context(face_id))
     finally:
         ctx.close()
+        print(f"ending session for user: {face_id}")
         try:
             tmp_path.unlink(missing_ok=True)
         except Exception:
             pass
-        print(f"ending session for user: {face_id}")
 
 # if __name__ == "__main__":
 #     stop_evt = mp.Event()

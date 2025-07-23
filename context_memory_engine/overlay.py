@@ -5,14 +5,16 @@ import json
 last = ""
 
 def context_to_overlay (ctx):
-    bullets = []
-    if ctx.get("summary_recent"):
-        bullets.append(ctx["summary_recent"])
-    if ctx.get("summary_long"):
-        bullets.append(ctx["summary_long"])
+    # bullets = []
+    # if ctx.get("summary_recent"):
+    #     bullets.append(ctx["summary_recent"])
+    # if ctx.get("summary_long"):
+    #     bullets.append(ctx["summary_long"])
+
+    out = {"notes": ctx['summary_long'],
+           "notes2": ctx['summary_recent']}
 
     global last
-    out = {"notes" : bullets}
     if out == last:
         return       # skip writing, it’s identical
     last = out
@@ -22,7 +24,8 @@ def context_to_overlay (ctx):
         json.dump(out, json_file)
 
 def clear_context_to_overlay():
-    out = {"notes": ""}
+    out = {"notes": "", 
+           "notes2": ""}
 
     with open(JSON_FILE_PATH, "w") as json_file:
     # with open("/Users/nehanmohammed/Desktop/context.json", "w") as json_file:
