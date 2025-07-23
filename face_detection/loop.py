@@ -8,15 +8,18 @@ from context_memory_engine.start_session import start_session
 import cv2
 import multiprocessing as mp
 from add_to_calendar.calendar_integration import add_calendar_event 
+import time
 
 UNKNOWN_THRESHOLD = 4  # Must be unknown for X frames in a row
 PROCESS_EVERY = 3 # Process one every N frames
 MISSING_THRESHOLD = 4  # Must be no face for X frames in a row
+REJECT_TIMEOUT     = 5.0
 
 # Pending enrollment embedding (set when prompting unknown face)
 pending_enroll_emb = None
 enroll_prompt_sent = False
 consecutive_unknown_count = 0
+prompt_sent_time     = None
 
 def receive_enroll_response(confirm: bool):
     # From AR overlay module when user clicks 'Yes' or 'No' on enroll prompt.
@@ -30,11 +33,11 @@ def receive_enroll_response(confirm: bool):
         name = f"user_{next_id}"
         enroll_embedding(name, pending_enroll_emb)
         print(f"[receive_enroll_response] Enrolled pending user as: {name}")
-        if enroll_prompt_sent: 
-            clear_enroll_prompt()
         enroll_prompt_sent = False
     else:
         print("[receive_enroll_response] Enrollment canceled or no pending user.")
+    if enroll_prompt_sent: 
+            clear_enroll_prompt()
     pending_enroll_emb = None
     enroll_prompt_sent = False
     consecutive_unknown_count = 0
@@ -42,7 +45,7 @@ def receive_enroll_response(confirm: bool):
 
 
 def run_face_loop():
-    global pending_enroll_emb, enroll_prompt_sent, consecutive_unknown_count
+    global pending_enroll_emb, enroll_prompt_sent, consecutive_unknown_count, prompt_sent_time
     pending_emb = None
     pending_unknown = False
     frame_id = 0
@@ -149,6 +152,7 @@ def run_face_loop():
                         pending_enroll_emb = pending_emb
                         if not enroll_prompt_sent:
                             send_enroll_prompt()
+                            prompt_sent_time = time.time()
                             enroll_prompt_sent = True
                         
                         last_sent_user = None
@@ -219,6 +223,13 @@ def run_face_loop():
 
         cv2.imshow("Rekall View", frame)
         key = cv2.waitKey(10) & 0xFF
+
+        # TODO: FIX THIS so that if they reject the face, we don't immediately ask to add them again since theyre still unkown
+        # if enroll_prompt_sent and prompt_sent_time is not None:
+        #     if time.time() - prompt_sent_time > REJECT_TIMEOUT:
+        #         receive_enroll_response(False)
+        #         pending_unknown = False
+        #         pending_emb     = None
 
         # Keyboard input: q to quit, e to enroll
         if key == ord('q'):
