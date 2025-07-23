@@ -197,7 +197,7 @@ def run_face_loop():
                 # print("❓ Questions:", result["questions"])
                 # print("Scheduled links: ", result["scheduled_events"])
                 # optionally: fire QA or calendar reminders here…
-                add_calendar_event(result["structured_events"], face_id="1")
+                # add_calendar_event(result["structured_events"], face_id="1")
 
             missing_user_count += 1
             if missing_user_count >= MISSING_THRESHOLD and last_sent_user:
