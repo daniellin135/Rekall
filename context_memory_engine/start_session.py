@@ -13,7 +13,6 @@ from pathlib import Path
 
 import numpy as np
 import requests
-import sounddevice as sd
 
 from context_memory_engine.overlay import context_to_overlay, clear_context_to_overlay
 from add_to_calendar.calendar_integration import add_calendar_event 
@@ -22,6 +21,7 @@ API_BASE = os.getenv("CTX_API_BASE", "http://34.132.6.54:5000")
 RATE, CHANS, REC_SEC = 16000, 1, 6 
 
 def _record_chunk(duration_s: float = REC_SEC) -> np.ndarray:
+    import sounddevice as sd
     frames = sd.rec(int(duration_s * RATE), samplerate=RATE,
                     channels=CHANS, dtype="int16", blocking=True)
     sd.wait()
@@ -66,7 +66,7 @@ def _add_session(face_id, text):
     return resp.json()
 
 def start_session(face_id: int, stop_event: mp.Event):
-    print(f"=== Starting session for face_id={face_id} ===")
+    # print(f"=== Starting session for face_id={face_id} ===")
 
     context_to_overlay(_get_context(face_id))
     collected = []
@@ -78,6 +78,7 @@ def start_session(face_id: int, stop_event: mp.Event):
             print(f"[record] captured chunk #{len(collected)}")
 
         clear_context_to_overlay()
+        print(f"=== Ending session for face_id={face_id} ===")
 
         if not collected:
             print("[session] no audio captured.")
@@ -87,6 +88,7 @@ def start_session(face_id: int, stop_event: mp.Event):
         print(f"[session] total duration {(pcm.shape[0] // RATE):.1f}s")
 
         text = _upload_and_transcribe(pcm)
+        # text = ""
         print("[transcript]", text or "<empty>")
 
         if text:
@@ -94,7 +96,8 @@ def start_session(face_id: int, stop_event: mp.Event):
 
         new_ctx = _add_session(face_id, text)
 
-        context_to_overlay(new_ctx)
+        # context_to_overlay(new_ctx)
 
     finally:
-        print(f"=== Ending session for face_id={face_id} ===")
+        # print(f"=== Ending session for face_id={face_id} ===")
+        a=0

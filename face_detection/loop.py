@@ -65,8 +65,8 @@ def run_face_loop():
     embedder = FaceEmbedder()
     doc_processor = DocumentProcessor()
 
-    active_sessions: Dict[int, mp.Process] = {}
-    stop_events: Dict[int, mp.Event] = {}
+    active_session = None
+    stop_event = None
 
     while True:
         ret, frame = stream.read()
@@ -105,77 +105,65 @@ def run_face_loop():
                     if enroll_prompt_sent: 
                         clear_enroll_prompt()
                         enroll_prompt_sent = False
-                    # 1) tear down the old session (if any)
-                    if last_sent_user is not None:
-                        old_id = int(last_sent_user.split('_')[1])
-                        if old_id in stop_events:
-                            stop_events[old_id].set()
-                            active_sessions[old_id].join(timeout=1.0)
-                            del stop_events[old_id]
-                            del active_sessions[old_id]
+
+                    # Terminate existing session
+                    if active_session:
+                        stop_event.set()
+                        active_session.join(timeout=1.0)
+                        active_session = None
+                        stop_event = None
 
                     # 2) start the new user’s session
                     user_num = int(name.split('_')[1])
-                    stop_evt = mp.Event()
-                    stop_events[user_num] = stop_evt
-                    proc = mp.Process(
+                    stop_event = mp.Event()
+                    print(f"=== Starting session for face_id={user_num} ===")
+                    active_session = mp.Process(
                         target=start_session,
-                        args=(user_num, stop_evt),
+                        args=(user_num, stop_event),
                         daemon=True
                     )
-                    active_sessions[user_num] = proc
-                    proc.start()
+                    active_session.start()
                     last_sent_user = name
 
-                if name == "Unknown":
-                    global consecutive_unknown_count
+                elif name == "Unknown":
                     similarity_to_prev = cosine_similarity(emb, pending_emb) if pending_emb is not None else 0
-                    # print(f"similaritt to prev : {similarity_to_prev}")
+
                     if similarity_to_prev < 0.5:
                         # Completely new face, reset prev_emb
                         pending_emb = emb
                         consecutive_unknown_count = 1
-                    
+
                     if pending_emb is None or similarity_to_prev > 0.6:
                         consecutive_unknown_count += 1
                         pending_emb = emb
 
                     pending_unknown = True
+                    # print("this is unkown, before thresh")
 
                     if consecutive_unknown_count >= UNKNOWN_THRESHOLD:
-                        # pending_emb = emb
-                        names_seen.append(name)
-
-                        # Stop any exisiting sessions
-                        if last_sent_user is not None:
-                            old_id = int(last_sent_user.split('_')[1])
-                            if old_id in stop_events:
-                                stop_events[old_id].set()
-                                active_sessions[old_id].join(timeout=1.0)
-                                del stop_events[old_id]
-                                del active_sessions[old_id]
-
-                        global pending_enroll_emb
+                        # print("this is unkown, over thresh")
                         pending_enroll_emb = pending_emb
+
+                        if active_session:
+                            # print("this is unkown, clearing old active session")
+                            stop_event.set()
+                            active_session.join(timeout=1.0)
+                            active_session = None
+                            stop_event = None
+
                         if not enroll_prompt_sent:
                             send_enroll_prompt()
                             prompt_sent_time = time.time()
                             enroll_prompt_sent = True
-                        
+
                         last_sent_user = None
 
-                        # if name != last_sent_user:
-                        #     last_sent_user = "Unknown"
-                        #     send_user_id(-1) # Notify context engine that user no longer visible
-
-                        # print(f"Unknown face detected for {UNKNOWN_THRESHOLD} frames. Press 'e' to enroll:")
                         cv2.rectangle(frame, (x1, y1), (x2, y2), (0, 255, 255), 2)
                         cv2.putText(frame, "Unknown", (x1, y1 - 10), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 255, 255), 2)
                 else:
                     consecutive_unknown_count = 0
                     pending_emb = None
                     pending_unknown = False
-                    names_seen.append(name)
                     if enroll_prompt_sent: 
                         clear_enroll_prompt()
                         enroll_prompt_sent = False
@@ -194,7 +182,7 @@ def run_face_loop():
                         # Add embedding if it's a new view of the same person, but not completely mismatched
                         if 0.65 < max_sim < 0.85 and is_consistent(emb, ref_embs):
                             enroll_embedding(name, emb)
-                            print(f"Added new angle for {name}")
+                            # print(f"Added new angle for {name}")
 
                     # Draw a green box and label around the detected face
                     cv2.rectangle(frame, (x1, y1), (x2, y2), (0, 255, 0), 2)
@@ -202,15 +190,12 @@ def run_face_loop():
         else:
             missing_user_count += 1
             if missing_user_count >= MISSING_THRESHOLD and last_sent_user:
-                old_id = int(last_sent_user.split("_")[1])
-                if old_id in stop_events:
-                    # signal process to exit
-                    stop_events[old_id].set()
-                    # wait up to a second
-                    active_sessions[old_id].join(timeout=1.0)
-                    # clean up our maps
-                    del stop_events[old_id]
-                    del active_sessions[old_id]
+                if active_session:
+                    stop_event.set()
+                    active_session.join(timeout=1.0)
+                    active_session = None
+                    stop_event = None
+
                 last_sent_user = None
                 missing_user_count = 0
 
@@ -220,14 +205,11 @@ def run_face_loop():
             if enroll_prompt_sent: 
                 clear_enroll_prompt()
                 enroll_prompt_sent = False
+
             result = doc_processor.process_document_pipeline(frame)
             if result and result["text"]:
                 print("📄 OCR Text:", result["text"])
                 print("🗓️ Structured events:", result["structured_events"])
-                # print("❓ Questions:", result["questions"])
-                # print("Scheduled links: ", result["scheduled_events"])
-                # optionally: fire QA or calendar reminders here…
-                # add_calendar_event(result["structured_events"], face_id="1")
 
         cv2.imshow("Rekall View", frame)
         key = cv2.waitKey(10) & 0xFF
@@ -244,16 +226,14 @@ def run_face_loop():
             break
         elif key == ord('y') and pending_unknown and pending_emb is not None:
         # elif key_event.is_set() and pending_unknown and pending_emb is not None:
-            receive_enroll_response(True) # TODO: if this func returns true, then we enroll (enter this if statement) this should be called before this if statement
+            receive_enroll_response(True)
             pending_unknown = False
             pending_emb = None
             # key_event.clear()
 
-    # Final cleanup on exit:
-    for evt in stop_events.values():
-        evt.set()
-    for process in active_sessions.values():
-        process.join(timeout=1.0)
+    if active_session:
+        stop_event.set()
+        active_session.join(timeout=1.0)
 
     clear_context_to_overlay()
 
