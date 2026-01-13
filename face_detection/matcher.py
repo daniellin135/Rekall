@@ -51,12 +51,33 @@ def is_consistent(emb, profile_embs, threshold=0.65):
 
 # Uses query_embedding() to do a k-NN lookup in the HNSW index.
 # Returns the person_id if distance < threshold, else "Unknown".
-def match_embedding(emb, threshold=0.6):
+def match_embedding(emb, threshold=0.25):
     # emb: (D,) np.ndarray
     # threshold: max L2 distance for a match
-    results = query_embedding(emb, k=3)
+    results = query_embedding(emb, k=1)
     if not results:
         return "Unknown"
 
     person_id, dist = results[0]
+    print(f"[Matcher] best label: {person_id}, distance: {dist:.3f}")
+
     return person_id if dist < threshold else "Unknown"
+
+
+def match_embedding_with_hysteresis(emb, last_id, threshold_in=0.25, threshold_out=0.32):
+    results = query_embedding(emb, k=1)
+    if not results:
+        return "Unknown"
+
+    person_id, dist = results[0]
+
+    if dist <= threshold_in:
+        return person_id
+
+    if dist >= threshold_out:
+        return "Unknown"
+    
+    print(f"[Matcher] best label: {person_id}, distance: {dist:.3f}")
+
+    # Ambiguous zone → stick with previous identity
+    return last_id

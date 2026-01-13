@@ -6,7 +6,7 @@ import json
 
 DB_PATH = "face_db.lmdb"
 IDX_PATH = "faces.idx"
-DIM = 128   # Embedding size
+DIM = 512   # Embedding size
 MAX_ELEMENTS = 1000  # adjust
 
 # open LMDB env
@@ -15,7 +15,7 @@ _env = lmdb.open(DB_PATH, map_size=1 << 30)
 def _get_txn(write=False):
     return _env.begin(write=write)
 
-_index = hnswlib.Index(space='l2', dim=DIM)
+_index = hnswlib.Index(space='cosine', dim=DIM)
 if os.path.exists(IDX_PATH):
     _index.load_index(IDX_PATH)
 else:
@@ -25,15 +25,26 @@ else:
 def save_index():
     _index.save_index(IDX_PATH)
 
+# def enroll_embedding(person_id: str, emb: np.ndarray):
+#     # Add a new embedding under person_id.
+#     # Assign the next available integer ID in the index,
+#     # then store the reverse map in LMDB
+#     idx = _index.get_current_count()
+#     _index.add_items(emb.reshape(1, -1), ids=[idx])
+#     save_index()
+#     with _get_txn(write=True) as txn:
+#         txn.put(str(idx).encode(), person_id.encode())
+
 def enroll_embedding(person_id: str, emb: np.ndarray):
-    # Add a new embedding under person_id.
-    # Assign the next available integer ID in the index,
-    # then store the reverse map in LMDB
     idx = _index.get_current_count()
-    _index.add_items(emb.reshape(1, -1), ids=[idx])
+
+    emb = emb.astype(np.float32).reshape(1, -1)  # Ensure float32 and 2D
+    _index.add_items(emb, ids=np.array([idx], dtype=np.int64))  # Ensure correct label type
+
     save_index()
     with _get_txn(write=True) as txn:
         txn.put(str(idx).encode(), person_id.encode())
+
 
 def query_embedding(emb: np.ndarray, k=1):
     # Returns list of tuples (person_id, distance).
@@ -45,13 +56,20 @@ def query_embedding(emb: np.ndarray, k=1):
     k_query = min(k, count)
     _index.set_ef(k_query)
     labels, distances = _index.knn_query(emb.reshape(1, -1), k=k_query)
+    print(f"[Query] distances: {distances}, labels: {labels}")
+
 
     results = []
     with _get_txn(write=False) as txn:
         for lbl, dist in zip(labels[0], distances[0]):
-            pid = txn.get(str(int(lbl)).encode())
+            # pid = txn.get(str(int(lbl)).encode())
+            key = str(lbl).encode()  # HNSW returns int64 label as int or numpy.int64
+            pid = txn.get(key)
             if pid is not None:
                 results.append((pid.decode(), dist))
+            else:
+                print(f"[WARN] No LMDB entry found for label {lbl} → treating as Unknown")
+                results.append(("Unknown", dist))
     return results
 
 def get_all_person_ids():
@@ -85,8 +103,8 @@ def send_enroll_prompt():
            "Description": ""}
     json_pi = "/home/rekall/Desktop/prompt.json"
     json_local = "/Users/nehanmohammed/Desktop/prompt.json"
-    # with open(json_local, "w") as json_file:
-    with open(json_pi, "w") as json_file:
+    with open(json_local, "w") as json_file:
+    # with open(json_pi, "w") as json_file:
         json.dump(out, json_file)
 
     print("Would you like to enroll this unknown user? Yes/No")
@@ -99,8 +117,24 @@ def clear_enroll_prompt():
            "Description": ""}
     json_pi = "/home/rekall/Desktop/prompt.json"
     json_local = "/Users/nehanmohammed/Desktop/prompt.json"
-    # with open(json_local, "w") as json_file:
-    with open(json_pi, "w") as json_file:
+    with open(json_local, "w") as json_file:
+    # with open(json_pi, "w") as json_file:
         json.dump(out, json_file)
 
     # print("Cleared enrollment prompt")
+
+def crop_with_padding(frame, box, pad=0.35):
+    h, w = frame.shape[:2]
+    x1, y1, x2, y2 = box
+    bw, bh = (x2 - x1), (y2 - y1)
+
+    px = int(bw * pad)
+    py = int(bh * pad)
+
+    x1p = max(0, x1 - px)
+    y1p = max(0, y1 - py)
+    x2p = min(w, x2 + px)
+    y2p = min(h, y2 + py)
+
+    crop = frame[y1p:y2p, x1p:x2p]
+    return crop

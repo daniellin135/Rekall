@@ -37,15 +37,15 @@ SERVICE_ACCOUNT_FILE = "/home/rekall/Desktop/capstone/capstone-demo-466802-0fd27
 #     return service
 
 def get_calendar_service():
-    creds = service_account.Credentials.from_service_account_file(
-        SERVICE_ACCOUNT_FILE,
-        scopes=SCOPES
-    )
-
     # creds = service_account.Credentials.from_service_account_file(
-    #     "/Users/nehanmohammed/Desktop/Capstone/capstone/capstone-demo-466802-0fd27bed3d1a.json",
+    #     SERVICE_ACCOUNT_FILE,
     #     scopes=SCOPES
     # )
+
+    creds = service_account.Credentials.from_service_account_file(
+        "/Users/nehanmohammed/Desktop/Capstone/capstone/capstone-demo-466802-0fd27bed3d1a.json",
+        scopes=SCOPES
+    )
     return build("calendar", "v3", credentials=creds)
 
 def is_duplicate_event(service, summary, start_time, end_time):

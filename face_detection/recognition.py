@@ -5,7 +5,7 @@ import cv2
 
 class FaceEmbedder:
     # Load the MobileFaceNet onnx model
-    def __init__(self, model_path="face_detection/models/mobilefacenet.onnx"):
+    def __init__(self, model_path="face_detection/models/w600k_r50.onnx"):
         self.session = ort.InferenceSession(model_path)
         self.input_name = self.session.get_inputs()[0].name       # Get name of input tensor
 
