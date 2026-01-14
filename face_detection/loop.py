@@ -177,7 +177,7 @@ def run_face_loop():
                     # name = match_embedding(emb) # Try to match face to any saved faces
                     # print("→ Match result:", name)
                     name, dist = id_smoother.update(emb)
-                    print(f"Match result: {name} (dist={dist:.3f})")  
+                    # print(f"Match result: {name} (dist={dist:.3f})")  
 
                     # --- ALWAYS DRAW (independent of session/enrollment logic) ---
                     if name != "Unknown":
