@@ -1,26 +1,46 @@
-from typing import List
-from context_memory_engine.constants import JSON_FILE_PATH
+# context_memory_engine/overlay.py
+from __future__ import annotations
 import json
+import os
+from pathlib import Path
+from typing import Optional, Dict, Any
 
-last = ""
+from context_memory_engine.constants import JSON_FILE_PATH
 
-def context_to_overlay (ctx):
-    out = {"notes": ctx['summary_long'],
-           "notes2": ctx['summary_recent']}
+_last: Optional[Dict[str, Any]] = None
 
-    global last
-    if out == last:
-        return       # skip writing, it’s identical
-    last = out
 
-    with open(JSON_FILE_PATH, "w") as json_file:
-    # with open("/Users/nehanmohammed/Desktop/context.json", "w") as json_file:
-        json.dump(out, json_file)
+def _atomic_write_json(path: str | Path, obj: dict) -> None:
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(path.suffix + ".tmp")
 
-def clear_context_to_overlay():
-    out = {"notes": "", 
-           "notes2": ""}
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(obj, f, ensure_ascii=False)
+        f.flush()
+        os.fsync(f.fileno())
 
-    with open(JSON_FILE_PATH, "w") as json_file:
-    # with open("/Users/nehanmohammed/Desktop/context.json", "w") as json_file:
-        json.dump(out, json_file)
+    os.replace(tmp, path)
+
+
+def context_to_overlay(ctx: dict) -> None:
+    out = {
+        "notes": ctx.get("summary", ""),
+        "notes2": ctx.get("notes2", ""),
+        "tasks": ctx.get("tasks", []),
+        "events": ctx.get("events", []),
+    }
+
+    global _last
+    if _last == out:
+        return
+    _last = out
+
+    _atomic_write_json(JSON_FILE_PATH, out)
+
+
+def clear_context_to_overlay() -> None:
+    global _last
+    out = {"notes": "", "notes2": "", "tasks": [], "events": []}
+    _last = out
+    _atomic_write_json(JSON_FILE_PATH, out)

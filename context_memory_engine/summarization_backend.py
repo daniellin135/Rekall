@@ -1,68 +1,92 @@
+# context_memory_engine/summarization_backend.py
+from __future__ import annotations
 import os
-from typing import Callable
 import re
+from typing import Callable, Optional, List
 
-_DEF_MAX = 150 
-_DEF_MIN = 10
-_MODEL_NAME = os.getenv("CTX_SUM_MODEL", "sshleifer/distilbart-cnn-12-6")
-_PIPE: Callable[[str, int, int], str] | None = None
+from context_memory_engine.constants import (
+    CTX_SUM_ENABLE, CTX_SUM_MODEL, CTX_SUM_MAX, CTX_SUM_MIN
+)
+
+_PIPE: Optional[Callable[[str, int, int], str]] = None
+_CHUNK_WORDS = int(os.getenv("CTX_SUM_CHUNK_WORDS", "350"))
+_MAX_CHUNKS = int(os.getenv("CTX_SUM_MAX_CHUNKS", "6")) 
+
 
 def _hf_summarizer():
     from transformers import pipeline
+    pipe = pipeline("summarization", model=CTX_SUM_MODEL, tokenizer=CTX_SUM_MODEL)
 
-    pipe = pipeline("summarization", model=_MODEL_NAME, tokenizer=_MODEL_NAME)
-
-    def _summ(text, max_len, min_len):
+    def _summ(text: str, max_len: int, min_len: int) -> str:
         res = pipe(text, max_length=max_len, min_length=min_len, do_sample=False)
         return res[0]["summary_text"].strip()
 
     return _summ
 
-# def summarise_text(text, max_len = _DEF_MAX, min_len = _DEF_MIN):
-#     global _PIPE
-#     if _PIPE is None:
-#         _PIPE = _hf_summarizer()
 
-#     txt = text.strip()
-#     if not txt:
-#         return ""
+def _light_summarise(text: str):
+    txt = re.sub(r"\s{2,}", " ", (text or "").strip())
+    if not txt:
+        return ""
+    parts = re.split(r"(?<=[.!?])\s+", txt)
+    out = " ".join(parts[:2]).strip()
+    if out and out[-1].isalnum():
+        out += "."
+    return out
 
-#     words = txt.split()
-#     if len(words) < min_len:
-#         return txt  # too short to summarise
 
-#     max_len = min(max_len, max(16, len(words)))
-#     min_len = min(min_len, len(words))
+def _chunk_words(txt: str, chunk_words: int):
+    words = txt.split()
+    if len(words) <= chunk_words:
+        return [txt]
+    chunks = []
+    for i in range(0, len(words), chunk_words):
+        chunk = " ".join(words[i:i + chunk_words]).strip()
+        if chunk:
+            chunks.append(chunk)
+        if len(chunks) >= _MAX_CHUNKS:
+            break
+    return chunks
 
-#     try:
-#         summary = _PIPE(txt, max_len, min_len)
-#     except Exception as e:
-#         print(f"[summarise_text] HF pipeline failed ({e}); returning head slice.")
-#         return txt[:500] + ("…" if len(txt) > 500 else "")
 
-#     if not summary.endswith(('.', '!', '?')):
-#         tail_words = summary.split()[-3:]      
-#         if len(tail_words) <= 3:              
-#             summary = ' '.join(summary.split('.')[:-1]).strip() + '.'
-
-#     if summary and summary[-1].isalnum():
-#         summary += '.'
-
-#     summary = re.sub(r'\s{2,}', ' ', summary)
-
-#     return summary
-
-# summarization_backend.py
-
-def summarise_text(text, *_, **__):
-    txt = (text or "").strip()
+def summarise_text(text: str, max_len: int = CTX_SUM_MAX, min_len: int = CTX_SUM_MIN):
+    txt = re.sub(r"\s{2,}", " ", (text or "").strip())
     if not txt:
         return ""
 
-    txt = re.sub(r"\s{2,}", " ", txt)
+    if not CTX_SUM_ENABLE:
+        return _light_summarise(txt)
 
-    if txt and txt[-1].isalnum():
-        txt += "."
+    words = txt.split()
+    if len(words) < min_len:
+        return _light_summarise(txt)
 
-    return txt
+    global _PIPE
+    try:
+        if _PIPE is None:
+            _PIPE = _hf_summarizer()
+        chunks = _chunk_words(txt, _CHUNK_WORDS)
+        partials = []
+        for ch in chunks:
+            ch_words = ch.split()
+            ch_max = min(max_len, max(32, len(ch_words)))
+            ch_min = min(min_len, max(10, len(ch_words) // 6))
+            partials.append(_PIPE(ch, ch_max, ch_min))
 
+        merged = " ".join(partials).strip()
+        merged = re.sub(r"\s{2,}", " ", merged)
+
+        # One more pass if we chunked
+        if len(chunks) > 1 and len(merged.split()) > min_len:
+            m_words = merged.split()
+            m_max = min(max_len, max(32, len(m_words)))
+            m_min = min(min_len, max(10, len(m_words) // 6))
+            merged = _PIPE(merged, m_max, m_min)
+
+        summary = re.sub(r"\s{2,}", " ", (merged or "").strip())
+    except Exception:
+        return _light_summarise(txt)
+
+    if summary and summary[-1].isalnum():
+        summary += "."
+    return summary
