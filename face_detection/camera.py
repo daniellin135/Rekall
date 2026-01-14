@@ -15,6 +15,7 @@
 
 
 from picamera2 import Picamera2
+from libcamera import Transform
 import cv2
 import time
 
@@ -25,7 +26,8 @@ class PiCameraStream:
         self.picam2 = Picamera2()
         # 1) Use the video pipeline: still-mode sharpening/NR, but at video framerate
         cfg = self.picam2.create_video_configuration(
-            main={"size": resolution}
+            main={"size": resolution},
+            transform=Transform(hflip=1, vflip=1)   # <-- 180° rotate  
         )
         self.picam2.configure(cfg)
         # 2) Start & warm up auto-exposure
