@@ -2,7 +2,8 @@ import os
 import lmdb
 import hnswlib
 import numpy as np
-import json
+import tempfile
+
 
 DB_PATH = "face_db.lmdb"
 IDX_PATH = "faces.idx"
@@ -95,33 +96,39 @@ def receive_user_id(user_id):
 def send_user_id(user_id):
     receive_user_id(user_id)
 
-def send_enroll_prompt():
-    out = {"Question": "Would you like to enroll this unknown user? Press button if YES",
-           "Title": "",
-           "Start" : "",
-           "End": "", 
-           "Description": ""}
-    json_pi = "/home/rekall/Desktop/text.json"
-    json_local = "/Users/nehanmohammed/Desktop/text.json"
-    with open(json_local, "w") as json_file:
-    # with open(json_pi, "w") as json_file:
-        json.dump(out, json_file)
+# Pick prompt path based on environment (Pi vs local)
+TEXT_PATH_PI = "/home/rekall/Desktop/text.txt"
+TEXT_PATH_LOCAL = "/Users/nehanmohammed/Desktop/text.txt"
 
-    print("Would you like to enroll this unknown user? Yes/No")
+def _text_path() -> str:
+    # Prefer Pi path if its directory exists, otherwise local
+    if os.path.exists(os.path.dirname(TEXT_PATH_PI)):
+        return TEXT_PATH_PI
+    return TEXT_PATH_LOCAL
 
-def clear_enroll_prompt():
-    out = {"Question": "",
-           "Title": "",
-           "Start" : "",
-           "End": "", 
-           "Description": ""}
-    json_pi = "/home/rekall/Desktop/text.json"
-    json_local = "/Users/nehanmohammed/Desktop/text.json"
-    with open(json_local, "w") as json_file:
-    # with open(json_pi, "w") as json_file:
-        json.dump(out, json_file)
+def atomic_text_write(path: str, text: str) -> None:
+    dir_ = os.path.dirname(path) or "."
+    os.makedirs(dir_, exist_ok=True)
 
-    # print("Cleared enrollment prompt")
+    fd, tmp_path = tempfile.mkstemp(dir=dir_, prefix=".text.", suffix=".txt")
+    try:
+        with os.fdopen(fd, "w") as f:
+            f.write(text)
+        os.replace(tmp_path, path)  # atomic on POSIX
+    except Exception:
+        try:
+            os.remove(tmp_path)
+        except Exception:
+            pass
+        raise
+
+def send_enroll_prompt() -> None:
+    msg = "Would you like to enroll this unknown user? Press button if YES"
+    atomic_text_write(_text_path(), msg)
+    print(msg)
+
+def clear_enroll_prompt() -> None:
+    atomic_text_write(_text_path(), "")
 
 def crop_with_padding(frame, box, pad=0.35):
     h, w = frame.shape[:2]

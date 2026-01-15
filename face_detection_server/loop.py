@@ -12,10 +12,10 @@ Cloud-recognition + local session runner (mic capture) version.
 
 from __future__ import annotations
 
-from face_detection.camera import get_camera_stream
-from face_detection.detection import FaceDetector
+from face_detection_server.camera import get_camera_stream
+from face_detection_server.detection import FaceDetector
 from face_detection_server.cloud_client import CloudRecognizer
-from face_detection.utils import crop_with_padding, send_enroll_prompt, clear_enroll_prompt
+from face_detection_server.utils import crop_with_padding, send_enroll_prompt, clear_enroll_prompt
 from context_memory_engine.start_session import start_session
 
 import cv2
@@ -59,8 +59,7 @@ AUTO_VIEW_CONF_BAND = (0.55, 0.80)
 SHOW_DEBUG_WINDOW = True
 
 # Server endpoints
-RECOG_SERVER_BASE = "http://YOUR_RECOGNITION_SERVER_IP:8000"  # CHANGE
-# Note: context engine endpoints are called inside start_session(), not here.
+RECOG_SERVER_BASE = "http://35.209.99.154:8000"
 
 # -----------------------
 # Helpers
@@ -420,7 +419,7 @@ def run_face_loop():
                 if SHOW_DEBUG_WINDOW:
                     stable_label = id_smoother.last_id
                     if stable_label != "Unknown":
-                        label = f"{stable_label} d={last_dist:.3f} c={last_conf:.2f}"
+                        label = f"{stable_label}"
                         color = (0, 255, 0)
                     else:
                         label = "Unknown" if not pending_cloud else "Recognizing..."
