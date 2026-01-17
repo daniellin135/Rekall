@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from "react";
+import "@fortawesome/fontawesome-free/css/all.min.css";
 
 function cx(...classes) {
   return classes.filter(Boolean).join(" ");
@@ -257,7 +258,6 @@ export default function App() {
     setFound(false);
     setSelectedDevice(null);
 
-    // Simulate realistic scanning - find device after random time between 2-4 seconds
     const scanDuration = 2000 + Math.random() * 2000;
     
     const timeout = setTimeout(() => {
@@ -284,15 +284,10 @@ export default function App() {
         <div className="flex items-center justify-between px-8 py-6 border-b border-gray-200 bg-white shadow-sm shrink-0">
           <div className="flex items-center gap-3">
             <div className="w-10 h-10 bg-gray-900 rounded-lg flex items-center justify-center">
-              <svg width="24" height="24" viewBox="0 0 24 24" fill="none">
-                <rect x="2" y="8" width="20" height="8" rx="2" fill="white"/>
-                <rect x="4" y="10" width="6" height="4" rx="1" fill="#1F2937"/>
-                <rect x="14" y="10" width="6" height="4" rx="1" fill="#1F2937"/>
-                <circle cx="12" cy="8" r="1.5" fill="white"/>
-              </svg>
+              <i className="fa-sharp fa-solid fa-glasses text-white text-xl" />
             </div>
             <div>
-              <div className="text-sm font-bold text-gray-900 tracking-tight">rekall</div>
+              <div className="text-sm font-bold text-gray-900 tracking-tight">REKALL</div>
               <div className="text-xs text-gray-600">Glasses Setup</div>
             </div>
           </div>
