@@ -23,6 +23,9 @@ from context_memory_engine.constants import (
 from add_to_calendar.calendar_integration import add_calendar_event
 
 API_BASE = os.getenv("CTX_API_BASE", "http://34.132.6.54:5000")
+API_KEY = os.getenv("CTX_API_KEY", "")
+HEADERS = {"X-API-Key": API_KEY} if API_KEY else {}
+
 RATE, CHANS, REC_SEC = 16000, 1, 6
 
 
@@ -51,22 +54,19 @@ def _upload_and_transcribe_raw_pcm(pcm16: np.ndarray) -> str:
 
 
 def _get_context(face_id: int) -> dict:
-    resp = requests.post(f"{API_BASE}/context", json={"face_id": face_id}, timeout=30)
+    resp = requests.post(f"{API_BASE}/context", json={"face_id": face_id}, headers=HEADERS, timeout=30)
     resp.raise_for_status()
     return resp.json()
 
 
-def _add_session(face_id: int, text: str) -> dict:
-    resp = requests.post(
-        f"{API_BASE}/add_session",
-        json={"face_id": face_id, "text": text},
-        timeout=30,
-    )
+def _add_session(face_id: int, text: str):
+    resp = requests.post(f"{API_BASE}/add_session", json={"face_id": face_id, "text": text}, headers=HEADERS, timeout=30)
     resp.raise_for_status()
     return resp.json()
 
 
-def start_session(face_id: int, stop_event: mp.Event):
+def start_session(face_id, stop_event):
+    stt = init_stt_backend() 
     print(f"=== Starting session for face_id={face_id} ===")
 
     vad = VADSegmenter(
@@ -120,11 +120,10 @@ def start_session(face_id: int, stop_event: mp.Event):
 
         pcm_for_stt = np.concatenate(kept).astype(np.int16)
 
-        text = _upload_and_transcribe_raw_pcm(pcm_for_stt)
+        text = stt.transcribe(pcm_for_stt, RATE).strip()
         print("[transcript]", text or "<empty>")
 
         if text:
-            add_calendar_event([text], face_id)
             new_ctx = _add_session(face_id, text)
             context_to_overlay(new_ctx)
 
