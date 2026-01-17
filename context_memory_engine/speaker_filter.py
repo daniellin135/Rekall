@@ -44,10 +44,11 @@ class SpeakerFilter:
         return float(np.dot(a, b))
 
     def enroll_wearer(self, pcm16: np.ndarray):
-        if self.enc is None or self._wearer_emb is None:
+        if self.enc is None:
             return False
         self._wearer_emb = self._emb(pcm16)
         self._save()
+        return True
 
     def is_wearer(self, pcm16: np.ndarray) -> bool:
         if self._wearer_emb is None:
