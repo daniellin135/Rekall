@@ -12,10 +12,10 @@ Cloud-recognition + local session runner (mic capture) version.
 
 from __future__ import annotations
 
-from face_detection_server.camera import get_camera_stream
-from face_detection_server.detection import FaceDetector
-from face_detection_server.cloud_client import CloudRecognizer
-from face_detection_server.utils import crop_with_padding, send_enroll_prompt, clear_enroll_prompt
+from face_detection.camera import get_camera_stream
+from face_detection.detection import FaceDetector
+from face_detection.cloud_client import CloudRecognizer
+from face_detection.utils import crop_with_padding, send_enroll_prompt, clear_enroll_prompt
 from context_memory_engine.start_session import start_session
 
 import cv2
@@ -418,16 +418,19 @@ def run_face_loop():
                 # Debug draw
                 if SHOW_DEBUG_WINDOW:
                     stable_label = id_smoother.last_id
+
+                    # Show last known user if available, otherwise show nothing
                     if stable_label != "Unknown":
-                        label = f"{stable_label}"
+                        label = stable_label
                         color = (0, 255, 0)
                     else:
-                        label = "Unknown" if not pending_cloud else "Recognizing..."
+                        label = ""
                         color = (0, 255, 255)
 
                     cv2.rectangle(frame, (x1, y1), (x2, y2), color, 2)
-                    cv2.putText(frame, label, (x1, y1 - 10),
-                                cv2.FONT_HERSHEY_SIMPLEX, 0.7, color, 2)
+                    if label:
+                        cv2.putText(frame, label, (x1, y1 - 10),
+                                    cv2.FONT_HERSHEY_SIMPLEX, 0.7, color, 2)
 
             else:
                 no_face_count += 1

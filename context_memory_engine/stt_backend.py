@@ -1,9 +1,13 @@
 from __future__ import annotations
 import os
 import numpy as np
+from pathlib import Path
 
-VOSK_MODEL_PATH = os.getenv("VOSK_MODEL_PATH", "/opt/models/vosk-small")
 
+DEFAULT_VOSK_MODEL_PATH = str(
+    Path(__file__).resolve().parents[1] / "vosk-model-small-en-us-0.15"
+)
+VOSK_MODEL_PATH = os.getenv("VOSK_MODEL_PATH", DEFAULT_VOSK_MODEL_PATH)
 
 class STTBackend:
     def transcribe(self, pcm16: np.ndarray, rate: int) -> str:
