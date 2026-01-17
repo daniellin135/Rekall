@@ -1,6 +1,0 @@
-rekall-env/
-__pycache__/
-faces.idx
-data.mdb
-lock.mdb
-vosk-model-small-en-us-0.15/
