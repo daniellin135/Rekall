@@ -19,8 +19,7 @@ from context_memory_engine.constants import (
     VAD_AGGRESSIVENESS, VAD_FRAME_MS, VAD_MIN_SPEECH_MS, VAD_END_SILENCE_MS,
     SPEAKER_SIM_THRESHOLD
 )
-
-from add_to_calendar.calendar_integration import add_calendar_event
+from context_memory_engine.stt_backend import init_stt_backend
 
 API_BASE = os.getenv("CTX_API_BASE", "http://34.132.6.54:5000")
 API_KEY = os.getenv("CTX_API_KEY", "")
@@ -39,19 +38,6 @@ def _record_chunk(duration_s: float = REC_SEC) -> np.ndarray:
     )
     sd.wait()
     return frames.copy()
-
-
-def _upload_and_transcribe_raw_pcm(pcm16: np.ndarray) -> str:
-    pcm16 = np.asarray(pcm16, dtype=np.int16).reshape(-1)
-    resp = requests.post(
-        f"{API_BASE}/transcribe",
-        files={"audio": ("audio.pcm", pcm16.tobytes())},
-        data={"rate": str(RATE)},
-        timeout=120,
-    )
-    resp.raise_for_status()
-    return (resp.json().get("text") or "").strip()
-
 
 def _get_context(face_id: int) -> dict:
     resp = requests.post(f"{API_BASE}/context", json={"face_id": face_id}, headers=HEADERS, timeout=30)
