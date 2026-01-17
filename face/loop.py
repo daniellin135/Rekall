@@ -1,0 +1,487 @@
+# ./loop.py 
+"""
+Cloud-recognition + local session runner (mic capture) version.
+
+- Pi does: camera + BlazeFace detect + crop + send crop to cloud
+- Cloud does: MTCNN + ArcFace + DB lookup (+ enroll/new views)
+- When a stable user is recognized, we START a local start_session() process
+  which records microphone audio and calls the Context Engine endpoints.
+- Unknown faces trigger your existing enroll prompt logic; pressing 'y' enrolls
+  a new user on the server, then starts a session for that new user.
+"""
+
+from __future__ import annotations
+
+from face_detection_server.camera import get_camera_stream
+from face_detection_server.detection import FaceDetector
+from face_detection_server.cloud_client import CloudRecognizer
+from face_detection_server.utils import crop_with_padding, send_enroll_prompt, clear_enroll_prompt
+from context_memory_engine.start_session import start_session
+
+import cv2
+import time
+import uuid
+import queue
+import threading
+import requests
+import multiprocessing as mp
+from collections import deque
+from typing import Optional, Tuple
+
+
+# -----------------------
+# Thresholds + smoothing
+# -----------------------
+ACCEPT_T = 0.40   # distance <= accept
+REJECT_T = 0.50   # distance >= reject → definitely unknown
+
+VOTE_N = 7
+VOTE_K = 4
+
+UNKNOWN_THRESHOLD = 3
+PROCESS_EVERY = 3
+MISSING_THRESHOLD = 3
+
+# Cloud request rate / encode
+SEND_INTERVAL_S = 0.7
+CLOUD_TIMEOUT_S = 2.0
+JPEG_QUALITY = 80
+
+# Face gating
+MIN_FACE_FRAC = 0.10
+
+# Optional: auto “new view” registration
+AUTO_VIEW_ENABLED = True
+AUTO_VIEW_MIN_INTERVAL_S = 5.0
+AUTO_VIEW_CONF_BAND = (0.55, 0.80)
+
+# UI
+SHOW_DEBUG_WINDOW = True
+
+# Server endpoints
+RECOG_SERVER_BASE = "http://35.209.99.154:8000"
+
+# -----------------------
+# Helpers
+# -----------------------
+def pick_largest_face(boxes):
+    if not boxes:
+        return None
+    return max(boxes, key=lambda b: (b[2] - b[0]) * (b[3] - b[1]))
+
+
+def face_big_enough(box, frame_shape, min_frac=MIN_FACE_FRAC):
+    h, w = frame_shape[:2]
+    x1, y1, x2, y2 = box
+    return (x2 - x1) >= int(w * min_frac)
+
+
+def flush_queue(q: queue.Queue):
+    try:
+        while True:
+            q.get_nowait()
+    except queue.Empty:
+        pass
+
+
+def encode_jpg(face_bgr, quality=80) -> Optional[bytes]:
+    ok, jpg = cv2.imencode(".jpg", face_bgr, [int(cv2.IMWRITE_JPEG_QUALITY), int(quality)])
+    return jpg.tobytes() if ok else None
+
+
+def enroll_on_server(face_bgr, person_id: Optional[str] = None) -> Optional[str]:
+    """
+    POST /enroll to recognition server.
+    If person_id is None, server should create new user (user_N).
+    Returns assigned person_id or None.
+    """
+    jpg = encode_jpg(face_bgr, JPEG_QUALITY)
+    if jpg is None:
+        return None
+
+    files = {"image": ("face.jpg", jpg, "image/jpeg")}
+    data = {}
+    if person_id is not None:
+        data["person_id"] = person_id
+
+    try:
+        r = requests.post(f"{RECOG_SERVER_BASE}/enroll", files=files, data=data, timeout=2.0)
+        r.raise_for_status()
+        out = r.json()
+        return out.get("person_id")
+    except Exception as e:
+        print(f"[enroll] failed: {e}")
+        return None
+
+
+def person_id_to_face_num(pid: str) -> Optional[int]:
+    """
+    Convert 'user_3' -> 3.
+    If your context engine supports string IDs, you can delete this and pass pid directly.
+    """
+    try:
+        if pid.startswith("user_"):
+            return int(pid.split("_")[1])
+        return int(pid)
+    except Exception:
+        return None
+
+
+# -----------------------
+# Identity smoothing logic
+# -----------------------
+class IdentitySmoother:
+    def __init__(self):
+        self.last_id = "Unknown"
+        self.last_dist = None
+        self.hist = deque(maxlen=VOTE_N)
+
+    def update(self, cand_id: str, dist: float) -> Tuple[str, float]:
+        self.last_dist = dist
+
+        if cand_id != "Unknown" and dist <= ACCEPT_T:
+            decided = cand_id
+        elif dist >= REJECT_T:
+            decided = "Unknown"
+        else:
+            decided = self.last_id  # ambiguous → stick
+
+        self.hist.append(decided)
+
+        # vote
+        counts = {}
+        for x in self.hist:
+            counts[x] = counts.get(x, 0) + 1
+        best, cnt = max(counts.items(), key=lambda kv: kv[1])
+
+        stable = best if cnt >= VOTE_K else "Unknown"
+        self.last_id = stable
+        return stable, dist
+
+
+# -----------------------
+# Cloud worker thread
+# -----------------------
+def cloud_worker(stop_evt, in_q: queue.Queue, out_q: queue.Queue, cloud: CloudRecognizer):
+    """
+    in_q:  (session_id, crop_bgr)
+    out_q: (session_id, person_id, distance, confidence)
+    """
+    while not stop_evt.is_set():
+        try:
+            item = in_q.get(timeout=0.1)
+        except queue.Empty:
+            continue
+
+        if item is None:
+            break
+
+        session_id, crop = item
+        resp = cloud.recognize(crop, session_id=session_id, device_id="pi4")
+
+        if resp is None:
+            out_q.put((session_id, "Unknown", 1.0, 0.0))
+            continue
+
+        pid = resp.get("person_id", "Unknown")
+        dist = float(resp.get("distance", 1.0))
+        conf = float(resp.get("confidence", 0.0))
+        out_q.put((session_id, pid, dist, conf))
+
+
+# -----------------------
+# Session process control (local mic capture)
+# -----------------------
+def stop_active_session(active_session, stop_event):
+    if active_session is not None and stop_event is not None:
+        try:
+            stop_event.set()
+        except Exception:
+            pass
+        try:
+            active_session.join(timeout=1.0)
+        except Exception:
+            pass
+    return None, None
+
+
+def start_new_session_for_pid(pid: str):
+    """
+    Start a new start_session() process for this person_id.
+    """
+    face_num = person_id_to_face_num(pid)
+    if face_num is None:
+        print(f"[session] cannot parse face_id from '{pid}', not starting session.")
+        return None, None
+
+    stop_event = mp.Event()
+    proc = mp.Process(target=start_session, args=(face_num, stop_event), daemon=True)
+    proc.start()
+    print(f"[session] started for {pid} (face_id={face_num})")
+    return proc, stop_event
+
+
+# -----------------------
+# Main loop
+# -----------------------
+def run_face_loop():
+    stream = get_camera_stream()
+    detector = FaceDetector()
+
+    cloud = CloudRecognizer(
+        url=RECOG_SERVER_BASE,
+        timeout_s=CLOUD_TIMEOUT_S,
+        min_interval_s=SEND_INTERVAL_S,
+        jpeg_quality=JPEG_QUALITY,
+    )
+
+    # Async recognition plumbing
+    in_q = queue.Queue(maxsize=1)
+    out_q = queue.Queue()
+    cloud_stop = threading.Event()
+    t = threading.Thread(target=cloud_worker, args=(cloud_stop, in_q, out_q, cloud), daemon=True)
+    t.start()
+
+    id_smoother = IdentitySmoother()
+
+    frame_id = 0
+    last_faces = []
+    no_face_count = 0
+
+    # Face presence session (camera-side)
+    current_session_id = None
+    pending_cloud = False
+
+    # Latest recognition numbers
+    last_dist = 1.0
+    last_conf = 0.0
+
+    # Unknown/enroll state (mirrors original)
+    enroll_prompt_sent = False
+    consecutive_unknown = 0
+    pending_unknown = False
+
+    recent_crops = deque(maxlen=12)
+
+    # Local mic session process state
+    active_session = None
+    stop_event = None
+    last_session_user = None  # person_id string for which mic session is active
+
+    # auto view
+    last_auto_view_t = 0.0
+
+    def reset_face_session():
+        nonlocal current_session_id, pending_cloud, last_dist, last_conf
+        nonlocal enroll_prompt_sent, consecutive_unknown, pending_unknown, last_auto_view_t
+        nonlocal active_session, stop_event, last_session_user
+
+        current_session_id = None
+        pending_cloud = False
+        last_dist, last_conf = 1.0, 0.0
+
+        if enroll_prompt_sent:
+            clear_enroll_prompt()
+        enroll_prompt_sent = False
+        consecutive_unknown = 0
+        pending_unknown = False
+
+        last_auto_view_t = 0.0
+
+        flush_queue(in_q)
+        flush_queue(out_q)
+        recent_crops.clear()
+
+        # stop local mic session when face leaves
+        active_session, stop_event = stop_active_session(active_session, stop_event)
+        last_session_user = None
+
+        # reset smoother so we don't “stick” identity across sessions
+        id_smoother.last_id = "Unknown"
+        id_smoother.hist.clear()
+
+    try:
+        while True:
+            ret, frame = stream.read()
+            if not ret:
+                break
+
+            frame_id += 1
+            if frame_id % PROCESS_EVERY == 0:
+                last_faces = detector.detect(frame)
+
+            faces = last_faces
+
+            # --- Drain cloud results ---
+            while True:
+                try:
+                    sid, pid, dist, conf = out_q.get_nowait()
+                except queue.Empty:
+                    break
+
+                if sid != current_session_id:
+                    continue
+
+                pending_cloud = False
+                last_dist, last_conf = dist, conf
+
+                stable_id, _ = id_smoother.update(pid, dist)
+
+                if stable_id != "Unknown":
+                    consecutive_unknown = 0
+                    pending_unknown = False
+
+                    if enroll_prompt_sent:
+                        clear_enroll_prompt()
+                        enroll_prompt_sent = False
+
+                    # Start/replace local mic session when stable user changes
+                    if stable_id != last_session_user:
+                        active_session, stop_event = stop_active_session(active_session, stop_event)
+                        active_session, stop_event = start_new_session_for_pid(stable_id)
+                        last_session_user = stable_id
+
+                    # Auto add “new view” (server-side) if match is plausible
+                    if AUTO_VIEW_ENABLED and len(recent_crops) > 0:
+                        now = time.time()
+                        if (now - last_auto_view_t) >= AUTO_VIEW_MIN_INTERVAL_S:
+                            lo, hi = AUTO_VIEW_CONF_BAND
+                            if lo <= conf <= hi:
+                                best_crop = recent_crops[-1]
+                                enrolled = enroll_on_server(best_crop, person_id=stable_id)
+                                if enrolled is not None:
+                                    last_auto_view_t = now
+                                    print(f"[auto-view] added view for {stable_id} (conf={conf:.2f})")
+
+                else:
+                    # Unknown logic: count only when definitely unknown
+                    if dist >= REJECT_T:
+                        consecutive_unknown += 1
+                        pending_unknown = True
+                    else:
+                        consecutive_unknown = 0
+                        pending_unknown = False
+
+                    if pending_unknown and consecutive_unknown >= UNKNOWN_THRESHOLD:
+                        if not enroll_prompt_sent:
+                            send_enroll_prompt()
+                            enroll_prompt_sent = True
+
+                    # If user becomes unknown, stop session (optional, but matches “switch away” behavior)
+                    if last_session_user is not None:
+                        active_session, stop_event = stop_active_session(active_session, stop_event)
+                        last_session_user = None
+
+            # --- Main per-frame logic ---
+            if faces:
+                no_face_count = 0
+
+                box = pick_largest_face(faces)
+                if box is None:
+                    continue
+
+                x1, y1, x2, y2 = map(int, box)
+
+                if current_session_id is None:
+                    current_session_id = str(uuid.uuid4())
+                    pending_cloud = False
+                    consecutive_unknown = 0
+                    pending_unknown = False
+                    if enroll_prompt_sent:
+                        clear_enroll_prompt()
+                    enroll_prompt_sent = False
+                    flush_queue(in_q)
+                    flush_queue(out_q)
+                    recent_crops.clear()
+
+                    id_smoother.last_id = "Unknown"
+                    id_smoother.hist.clear()
+
+                crop = crop_with_padding(frame, [x1, y1, x2, y2], pad=0.25)
+                if crop.size != 0:
+                    recent_crops.append(crop)
+
+                # Trigger recognition
+                if (
+                    crop.size != 0
+                    and (not pending_cloud)
+                    and cloud.can_send()
+                    and face_big_enough(box, frame.shape)
+                ):
+                    flush_queue(in_q)
+                    try:
+                        in_q.put_nowait((current_session_id, crop))
+                        pending_cloud = True
+                    except queue.Full:
+                        pass
+
+                # Debug draw
+                if SHOW_DEBUG_WINDOW:
+                    stable_label = id_smoother.last_id
+                    if stable_label != "Unknown":
+                        label = f"{stable_label}"
+                        color = (0, 255, 0)
+                    else:
+                        label = "Unknown" if not pending_cloud else "Recognizing..."
+                        color = (0, 255, 255)
+
+                    cv2.rectangle(frame, (x1, y1), (x2, y2), color, 2)
+                    cv2.putText(frame, label, (x1, y1 - 10),
+                                cv2.FONT_HERSHEY_SIMPLEX, 0.7, color, 2)
+
+            else:
+                no_face_count += 1
+                if no_face_count >= MISSING_THRESHOLD:
+                    reset_face_session()
+                    no_face_count = 0
+
+                # Document pipeline when no face
+                if enroll_prompt_sent:
+                    clear_enroll_prompt()
+                    enroll_prompt_sent = False
+
+            # --- UI / key handling ---
+            if SHOW_DEBUG_WINDOW:
+                cv2.imshow("Rekall View", frame)
+                key = cv2.waitKey(10) & 0xFF
+            else:
+                key = 0
+                time.sleep(0.005)
+
+            if key == ord('q'):
+                break
+
+            # Press 'y' to enroll unknown
+            if key == ord('y') and pending_unknown and len(recent_crops) > 0:
+                best_crop = recent_crops[-1]
+                new_pid = enroll_on_server(best_crop, person_id=None)
+                if new_pid:
+                    print(f"[enroll] enrolled as {new_pid}")
+
+                    if enroll_prompt_sent:
+                        clear_enroll_prompt()
+                        enroll_prompt_sent = False
+                    consecutive_unknown = 0
+                    pending_unknown = False
+
+                    # Immediately start a local mic session for the new user
+                    active_session, stop_event = stop_active_session(active_session, stop_event)
+                    active_session, stop_event = start_new_session_for_pid(new_pid)
+                    last_session_user = new_pid
+
+                    # Make smoother latch quickly
+                    id_smoother.last_id = new_pid
+                    id_smoother.hist.clear()
+                    id_smoother.hist.append(new_pid)
+
+    finally:
+        cloud_stop.set()
+        try:
+            in_q.put_nowait(None)
+        except Exception:
+            pass
+
+        active_session, stop_event = stop_active_session(active_session, stop_event)
+
+        stream.release()
+        cv2.destroyAllWindows()
