@@ -186,6 +186,9 @@ def cloud_worker(stop_evt, in_q: queue.Queue, out_q: queue.Queue, cloud: CloudRe
         pid = resp.get("person_id", "Unknown")
         dist = float(resp.get("distance", 1.0))
         conf = float(resp.get("confidence", 0.0))
+        # pid = "user1"
+        # dist = 0.2
+        # conf = 0.4
         out_q.put((session_id, pid, dist, conf))
 
 
@@ -349,13 +352,14 @@ def run_face_loop():
                             if lo <= conf <= hi:
                                 best_crop = recent_crops[-1]
                                 enrolled = enroll_on_server(best_crop, person_id=stable_id)
+                                # enrolled = True
                                 if enrolled is not None:
                                     last_auto_view_t = now
                                     print(f"[auto-view] added view for {stable_id} (conf={conf:.2f})")
 
                 else:
-                    # Unknown logic: count only when definitely unknown
-                    if dist >= REJECT_T:
+                    # Unknown logic ONLY if a face is currently present
+                    if faces and dist >= REJECT_T:
                         consecutive_unknown += 1
                         pending_unknown = True
                     else:
@@ -419,18 +423,28 @@ def run_face_loop():
                 if SHOW_DEBUG_WINDOW:
                     stable_label = id_smoother.last_id
 
-                    # Show last known user if available, otherwise show nothing
-                    if stable_label != "Unknown":
-                        label = stable_label
-                        color = (0, 255, 0)
+                    if stable_label == "Unknown":
+                        label = "Unknown"
+                        color = (0, 255, 255)  # yellow
                     else:
-                        label = ""
-                        color = (0, 255, 255)
+                        label = stable_label
+                        color = (0, 255, 0)    # green
 
                     cv2.rectangle(frame, (x1, y1), (x2, y2), color, 2)
-                    if label:
-                        cv2.putText(frame, label, (x1, y1 - 10),
-                                    cv2.FONT_HERSHEY_SIMPLEX, 0.7, color, 2)
+
+                    # ---- TOP-RIGHT TEXT ----
+                    font = cv2.FONT_HERSHEY_SIMPLEX
+                    scale = 0.7
+                    thickness = 2
+                    margin = 10
+
+                    (text_w, text_h), _ = cv2.getTextSize(label, font, scale, thickness)
+
+                    fx, fy = frame.shape[1], frame.shape[0]
+                    text_x = fx - text_w - margin
+                    text_y = margin + text_h
+
+                    cv2.putText(frame, label, (text_x, text_y), font, scale, color, thickness)
 
             else:
                 no_face_count += 1
