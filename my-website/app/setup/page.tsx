@@ -5,7 +5,7 @@ export default function SetupPage() {
         <div className="min-h-screen bg-gradient-to-br from-blue-50 via-purple-50 to-pink-50 p-8 flex items-center justify-center">
             <div className="w-full max-w-2xl bg-white rounded-2xl shadow-2xl border border-gray-200 overflow-hidden">
                 <div className="p-8 border-b border-gray-100">
-                    <h1 className="text-3xl font-bold text-gray-900">Glasses setup</h1>
+                    <h1 className="text-3xl font-bold text-gray-900">Setup New Device</h1>
                     <p className="text-gray-600 mt-2">
                         Demo setup flow. When complete, you’ll be redirected to your account dashboard.
                     </p>
@@ -14,7 +14,7 @@ export default function SetupPage() {
                 <form action={saveSetupAction} className="p-8 space-y-6">
                     <div>
                         <label className="block text-sm font-semibold text-gray-900 mb-2">
-                            Device ID (demo)
+                            Device ID
                         </label>
                         <input
                             name="deviceId"
@@ -26,7 +26,7 @@ export default function SetupPage() {
 
                     <div>
                         <label className="block text-sm font-semibold text-gray-900 mb-2">
-                            Gmail (calendar)
+                            Gmail
                         </label>
                         <input
                             name="gmail"
@@ -66,13 +66,10 @@ export default function SetupPage() {
 
                         {/* we store the checkbox as a hidden field so the server action can read it */}
                         <input type="hidden" name="termsAccepted" value="true" />
-                        <p className="text-sm text-gray-600 mt-2">
-                            (Demo: set to true automatically. In your wizard, set this from state.)
-                        </p>
                     </div>
 
                     <button className="w-full rounded-xl px-6 py-3 font-semibold text-white bg-gradient-to-r from-blue-600 to-purple-600 hover:from-blue-700 hover:to-purple-700 transition">
-                        Complete setup → Account
+                        Complete setup
                     </button>
                 </form>
             </div>

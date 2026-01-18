@@ -26,7 +26,7 @@ export default function HomePage() {
               </div>
               <div>
                 <div className="text-white font-bold text-lg">Rekall</div>
-                <div className="text-blue-300 text-xs font-mono">Neural Interface</div>
+                {/* <div className="text-blue-300 text-xs font-mono">Neural Interface</div> */}
               </div>
             </div>
 
@@ -66,7 +66,7 @@ export default function HomePage() {
             </div>
 
             {/* Stats */}
-            <div className="grid grid-cols-3 gap-6 pt-8 border-t border-white/10">
+            {/* <div className="grid grid-cols-3 gap-6 pt-8 border-t border-white/10">
               <div>
                 <div className="text-3xl font-bold text-white">256-bit</div>
                 <div className="text-sm text-slate-400 mt-1">Encryption</div>
@@ -79,7 +79,7 @@ export default function HomePage() {
                 <div className="text-3xl font-bold text-white">HIPAA</div>
                 <div className="text-sm text-slate-400 mt-1">Compliant</div>
               </div>
-            </div>
+            </div> */}
           </div>
 
           {/* Right: Action Card */}
@@ -117,9 +117,9 @@ export default function HomePage() {
                   <div className="w-full border-t border-gray-200"></div>
                 </div>
                 <div className="relative flex justify-center">
-                  <span className="px-4 bg-white text-sm text-gray-500 font-medium">
+                  {/* <span className="px-4 bg-white text-sm text-gray-500 font-medium">
                     New to Rekall?
-                  </span>
+                  </span> */}
                 </div>
               </div>
 
@@ -175,9 +175,9 @@ export default function HomePage() {
               </div>
 
               {/* Footer Note */}
-              <p className="text-xs text-center text-gray-500 leading-relaxed">
+              {/* <p className="text-xs text-center text-gray-500 leading-relaxed">
                 Setup takes approximately 3 minutes. You'll pair your glasses, configure account settings, and review privacy terms.
-              </p>
+              </p> */}
             </div>
           </div>
         </div>
