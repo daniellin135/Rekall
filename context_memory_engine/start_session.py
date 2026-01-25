@@ -5,22 +5,21 @@ Records audio, calls the cloud Context-Engine, updates the overlay.
 """
 
 from __future__ import annotations
-import multiprocessing as mp
-import os
 
+import os
 import numpy as np
 import requests
 import sounddevice as sd
 
 from context_memory_engine.overlay import context_to_overlay, clear_context_to_overlay
 from context_memory_engine.vad import VADSegmenter
-from context_memory_engine.speaker_filter import SpeakerFilter
+from context_memory_engine.stt_backend import init_stt_backend
 from context_memory_engine.constants import (
-    VAD_AGGRESSIVENESS, VAD_FRAME_MS, VAD_MIN_SPEECH_MS, VAD_END_SILENCE_MS,
-    SPEAKER_SIM_THRESHOLD
+    VAD_AGGRESSIVENESS,
+    VAD_FRAME_MS,
+    VAD_MIN_SPEECH_MS,
+    VAD_END_SILENCE_MS,
 )
-
-from add_to_calendar.calendar_integration import add_calendar_event
 
 API_BASE = os.getenv("CTX_API_BASE", "http://34.132.6.54:5000")
 API_KEY = os.getenv("CTX_API_KEY", "")
@@ -41,32 +40,35 @@ def _record_chunk(duration_s: float = REC_SEC) -> np.ndarray:
     return frames.copy()
 
 
-def _upload_and_transcribe_raw_pcm(pcm16: np.ndarray) -> str:
-    pcm16 = np.asarray(pcm16, dtype=np.int16).reshape(-1)
+def _get_context(face_id: int) -> dict:
     resp = requests.post(
-        f"{API_BASE}/transcribe",
-        files={"audio": ("audio.pcm", pcm16.tobytes())},
-        data={"rate": str(RATE)},
-        timeout=120,
+        f"{API_BASE}/context",
+        json={"face_id": face_id},
+        headers=HEADERS,
+        timeout=30,
     )
     resp.raise_for_status()
-    return (resp.json().get("text") or "").strip()
+    return resp.json()
 
 
-def _get_context(face_id: int) -> dict:
-    resp = requests.post(f"{API_BASE}/context", json={"face_id": face_id}, headers=HEADERS, timeout=30)
+def _add_session(face_id: int, text: str) -> dict:
+    resp = requests.post(
+        f"{API_BASE}/add_session",
+        json={"face_id": face_id, "text": text},
+        headers=HEADERS,
+        timeout=30,
+    )
     resp.raise_for_status()
     return resp.json()
 
 
-def _add_session(face_id: int, text: str):
-    resp = requests.post(f"{API_BASE}/add_session", json={"face_id": face_id, "text": text}, headers=HEADERS, timeout=30)
-    resp.raise_for_status()
-    return resp.json()
-
-
-def start_session(face_id, stop_event):
-    stt = init_stt_backend() 
+def start_session(face_id: int, stop_event) -> None:
+    """
+    Records audio chunks until stop_event is set, runs VAD, transcribes all speech,
+    and posts the transcript to the Context-Engine.
+    Wearer speech filtering has been removed (we keep all detected speech).
+    """
+    stt = init_stt_backend()
     print(f"=== Starting session for face_id={face_id} ===")
 
     vad = VADSegmenter(
@@ -77,12 +79,7 @@ def start_session(face_id, stop_event):
         end_silence_ms=VAD_END_SILENCE_MS,
     )
 
-    spk = SpeakerFilter(
-        rate=RATE,
-        threshold=SPEAKER_SIM_THRESHOLD,
-        enroll_path=os.getenv("WEARER_VOICEPRINT_PATH", "wearer_voiceprint.json"),
-    )
-
+    # Show current context immediately
     context_to_overlay(_get_context(face_id))
 
     collected: list[np.ndarray] = []
@@ -103,54 +100,45 @@ def start_session(face_id, stop_event):
         speech_segments = vad.split_speech(pcm)
         print(f"[vad] found {len(speech_segments)} speech segments")
 
-        kept: list[np.ndarray] = []
-        dropped = 0
-        for seg in speech_segments:
-            if spk.is_wearer(seg):
-                dropped += 1
-                continue
-            kept.append(seg)
-
-        print(f"[speaker] kept={len(kept)} dropped_wearer={dropped}")
-
-        if not kept:
-            print("[session] no non-wearer speech detected; skipping STT/session update.")
+        if not speech_segments:
+            print("[session] no speech detected; skipping STT/session update.")
             clear_context_to_overlay()
             return
 
-        pcm_for_stt = np.concatenate(kept).astype(np.int16)
+        pcm_for_stt = np.concatenate(speech_segments).astype(np.int16)
 
         text = stt.transcribe(pcm_for_stt, RATE).strip()
         print("[transcript]", text or "<empty>")
 
-        if text:
-            new_ctx = _add_session(face_id, text)
-            context_to_overlay(new_ctx)
-
-            from add_to_calendar.google_calendar import create_event
-
-            for e in new_ctx.get("events", []):
-                when_iso = e.get("datetime")
-                title = e.get("text")
-                if when_iso and title:
-                    try:
-                        event_id = create_event(title, when_iso)
-                        print(f"[calendar] created event_id={event_id} for: {title}")
-                    except Exception as ex:
-                        print(f"[calendar] failed to create event for '{title}': {ex}")
-
-            for t in new_ctx.get("tasks", []):
-                when_iso = t.get("due")
-                title = t.get("text")
-                if when_iso and title:
-                    try:
-                        event_id = create_event("[TASK] " + title, when_iso)
-                        print(f"[calendar] created task event_id={event_id} for: {title}")
-                    except Exception as ex:
-                        print(f"[calendar] failed to create task event for '{title}': {ex}")
-
-        else:
+        if not text:
             clear_context_to_overlay()
+            return
+
+        new_ctx = _add_session(face_id, text)
+        context_to_overlay(new_ctx)
+
+        # Calendar integration (optional)
+        from add_to_calendar.google_calendar import create_event
+
+        for e in new_ctx.get("events", []):
+            when_iso = e.get("datetime")
+            title = e.get("text")
+            if when_iso and title:
+                try:
+                    event_id = create_event(title, when_iso)
+                    print(f"[calendar] created event_id={event_id} for: {title}")
+                except Exception as ex:
+                    print(f"[calendar] failed to create event for '{title}': {ex}")
+
+        for t in new_ctx.get("tasks", []):
+            when_iso = t.get("due")
+            title = t.get("text")
+            if when_iso and title:
+                try:
+                    event_id = create_event("[TASK] " + title, when_iso)
+                    print(f"[calendar] created task event_id={event_id} for: {title}")
+                except Exception as ex:
+                    print(f"[calendar] failed to create task event for '{title}': {ex}")
 
     finally:
         print(f"=== Ending session for face_id={face_id} ===")

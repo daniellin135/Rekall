@@ -1,16 +1,17 @@
 # local_test_session.py
 from __future__ import annotations
+
 import os
 import time
 import numpy as np
 import sounddevice as sd
 
 from context_memory_engine.vad import VADSegmenter
-from context_memory_engine.speaker_filter import SpeakerFilter
 from context_memory_engine.stt_backend import init_stt_backend
 from context_memory_engine.context_engine import ContextEngine
 
 RATE, CHANS = 16000, 1
+
 
 def record(duration_s: float) -> np.ndarray:
     frames = sd.rec(
@@ -20,14 +21,16 @@ def record(duration_s: float) -> np.ndarray:
         dtype="int16",
         blocking=True,
     )
+    sd.wait()
     return frames.reshape(-1).astype(np.int16)
+
 
 def main():
     face_id = os.getenv("TEST_FACE_ID", "1")
     dur = float(os.getenv("TEST_DUR_SEC", "12"))
 
     print(f"\n[local_test] face_id={face_id} record={dur:.1f}s")
-    print("Recording... (talk naturally; include background talk if you want to stress test)")
+    print("Recording... Speak naturally. Include at least 2–3 sentences.")
     pcm = record(dur)
 
     # 1) VAD
@@ -41,32 +44,17 @@ def main():
     segs = vad.split_speech(pcm)
     print(f"[vad] segments={len(segs)} total_audio_s={len(pcm)/RATE:.1f}")
 
-    # 2) Speaker filter (ignore wearer if voiceprint exists)
-    spk = SpeakerFilter(
-        rate=RATE,
-        threshold=float(os.getenv("SPEAKER_SIM_THRESHOLD", "0.65")),
-        enroll_path=os.getenv("WEARER_VOICEPRINT_PATH", "wearer_voiceprint.json"),
-    )
-
-    kept = []
-    dropped = 0
-    for seg in segs:
-        if spk.is_wearer(seg):
-            dropped += 1
-            continue
-        kept.append(seg)
-
-    kept_s = sum(len(s) for s in kept) / RATE if kept else 0.0
-    print(f"[speaker] kept={len(kept)} ({kept_s:.1f}s) dropped_wearer={dropped}")
-
-    if not kept:
-        print("\nNo non-wearer speech detected. (If this is wrong, enroll again or adjust threshold.)")
+    if not segs:
+        print("\nNo speech detected by VAD. Try:")
+        print("- speaking louder / closer to mic")
+        print("- lowering aggressiveness: VAD_AGGR=1")
+        print("- lowering min speech: VAD_MIN_SPEECH_MS=200")
         return
 
-    pcm_for_stt = np.concatenate(kept).astype(np.int16)
+    pcm_for_stt = np.concatenate(segs).astype(np.int16)
 
-    # 3) Local STT (no server)
-    stt = init_stt_backend(prefer_whisper=True)
+    # 2) Local STT
+    stt = init_stt_backend()
     t0 = time.time()
     text = (stt.transcribe(pcm_for_stt, RATE) or "").strip()
     dt = time.time() - t0
@@ -75,7 +63,7 @@ def main():
     print("TRANSCRIPT:")
     print(text if text else "<empty>")
 
-    # 4) Context update locally
+    # 3) Context update locally
     db_path = os.getenv("CTX_DB_PATH", "context_local.db")
     engine = ContextEngine(db_path=db_path)
 
@@ -96,6 +84,7 @@ def main():
     print("\nEVENTS (latest):")
     for e in (ctx.get("events", [])[-10:]):
         print("-", e)
+
 
 if __name__ == "__main__":
     main()
