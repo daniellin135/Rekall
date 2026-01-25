@@ -1,5 +1,6 @@
 import os
 import tempfile
+import cv2
 
 # Pick prompt path based on environment (Pi vs local)
 TEXT_PATH_PI = "/home/rekall/Desktop/text.txt"
@@ -54,3 +55,16 @@ def crop_with_padding(frame, box, pad=0.35):
     y2p = min(h, y2 + py)
 
     return frame[y1p:y2p, x1p:x2p]
+
+def resize_max_edge(img, max_edge=320):
+    if img is None or getattr(img, "size", 0) == 0:
+        return img  # None or empty stays None/empty
+
+    h, w = img.shape[:2]
+    s = max(h, w)
+    if s <= max_edge:
+        return img
+
+    scale = max_edge / s
+    nw, nh = max(1, int(w * scale)), max(1, int(h * scale))
+    return cv2.resize(img, (nw, nh), interpolation=cv2.INTER_AREA)

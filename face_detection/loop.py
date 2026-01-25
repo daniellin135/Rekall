@@ -2,7 +2,7 @@
 """
 Cloud-recognition + local session runner (mic capture) version.
 
-- Pi does: camera + BlazeFace detect + crop + send crop to cloud
+- Pi does: camera + detect + crop + send crop to cloud
 - Cloud does: MTCNN + ArcFace + DB lookup (+ enroll/new views)
 - When a stable user is recognized, we START a local start_session() process
   which records microphone audio and calls the Context Engine endpoints.
@@ -15,7 +15,7 @@ from __future__ import annotations
 from face_detection.camera import get_camera_stream
 from face_detection.detection import FaceDetector
 from face_detection.cloud_client import CloudRecognizer
-from face_detection.utils import crop_with_padding, send_enroll_prompt, clear_enroll_prompt
+from face_detection.utils import crop_with_padding, send_enroll_prompt, clear_enroll_prompt, resize_max_edge
 from context_memory_engine.start_session import start_session
 
 import cv2
@@ -35,17 +35,20 @@ from typing import Optional, Tuple
 ACCEPT_T = 0.40   # distance <= accept
 REJECT_T = 0.50   # distance >= reject → definitely unknown
 
-VOTE_N = 7
-VOTE_K = 4
+# Faster voting
+VOTE_N = 5
+VOTE_K = 2 
 
-UNKNOWN_THRESHOLD = 3
-PROCESS_EVERY = 3
-MISSING_THRESHOLD = 3
+UNKNOWN_THRESHOLD = 5
+MISSING_THRESHOLD = 4
 
 # Cloud request rate / encode
-SEND_INTERVAL_S = 0.7
+SEND_INTERVAL_S = 0.30     # try 0.30; 0.25 if your server is fast
 CLOUD_TIMEOUT_S = 2.0
-JPEG_QUALITY = 80
+JPEG_QUALITY = 65          # 60–70 is a good range
+
+# Resize before send (must match server fast-path or be reasonable)
+CLOUD_FACE_SIZE = (112, 112)
 
 # Face gating
 MIN_FACE_FRAC = 0.10
@@ -54,6 +57,9 @@ MIN_FACE_FRAC = 0.10
 AUTO_VIEW_ENABLED = True
 AUTO_VIEW_MIN_INTERVAL_S = 5.0
 AUTO_VIEW_CONF_BAND = (0.55, 0.80)
+
+DETECT_HZ = 6.0             # 5–8 Hz recommended
+DETECT_PERIOD = 1.0 / DETECT_HZ
 
 # UI
 SHOW_DEBUG_WINDOW = True
@@ -136,15 +142,27 @@ class IdentitySmoother:
         self.last_dist = None
         self.hist = deque(maxlen=VOTE_N)
 
-    def update(self, cand_id: str, dist: float) -> Tuple[str, float]:
+        # fast-path thresholds (tune)
+        self.fast_dist = 0.32
+        self.fast_conf = 0.85
+
+    def update(self, cand_id: str, dist: float, conf: float = 0.0) -> Tuple[str, float]:
         self.last_dist = dist
 
+        # ---- FAST PATH: strong match -> immediate stable ----
+        if cand_id != "Unknown" and (dist <= self.fast_dist or conf >= self.fast_conf):
+            self.last_id = cand_id
+            self.hist.clear()
+            self.hist.append(cand_id)
+            return cand_id, dist
+
+        # ---- Normal hysteresis/threshold logic ----
         if cand_id != "Unknown" and dist <= ACCEPT_T:
             decided = cand_id
         elif dist >= REJECT_T:
             decided = "Unknown"
         else:
-            decided = self.last_id  # ambiguous → stick
+            decided = self.last_id  # ambiguous -> stick
 
         self.hist.append(decided)
 
@@ -180,7 +198,6 @@ def cloud_worker(stop_evt, in_q: queue.Queue, out_q: queue.Queue, cloud: CloudRe
         resp = cloud.recognize(crop, session_id=session_id, device_id="pi4")
 
         if resp is None:
-            out_q.put((session_id, "Unknown", 1.0, 0.0))
             continue
 
         pid = resp.get("person_id", "Unknown")
@@ -236,6 +253,7 @@ def run_face_loop():
         timeout_s=CLOUD_TIMEOUT_S,
         min_interval_s=SEND_INTERVAL_S,
         jpeg_quality=JPEG_QUALITY,
+        face_size=CLOUD_FACE_SIZE,
     )
 
     # Async recognition plumbing
@@ -247,13 +265,16 @@ def run_face_loop():
 
     id_smoother = IdentitySmoother()
 
-    frame_id = 0
     last_faces = []
     no_face_count = 0
+    last_detect_t = 0.0
 
     # Face presence session (camera-side)
     current_session_id = None
     pending_cloud = False
+    pending_cloud_since = 0.0
+
+    PENDING_DEADLINE_S = 1.2  # allow resend if cloud request is taking too long
 
     # Latest recognition numbers
     last_dist = 1.0
@@ -309,9 +330,10 @@ def run_face_loop():
             if not ret:
                 break
 
-            frame_id += 1
-            if frame_id % PROCESS_EVERY == 0:
+            now = time.time()
+            if (now - last_detect_t) >= DETECT_PERIOD:
                 last_faces = detector.detect(frame)
+                last_detect_t = now
 
             faces = last_faces
 
@@ -328,7 +350,7 @@ def run_face_loop():
                 pending_cloud = False
                 last_dist, last_conf = dist, conf
 
-                stable_id, _ = id_smoother.update(pid, dist)
+                stable_id, _ = id_smoother.update(pid, dist, conf)
 
                 if stable_id != "Unknown":
                     consecutive_unknown = 0
@@ -402,8 +424,13 @@ def run_face_loop():
                     id_smoother.hist.clear()
 
                 crop = crop_with_padding(frame, [x1, y1, x2, y2], pad=0.25)
+                crop = resize_max_edge(crop, 320)
                 if crop.size != 0:
                     recent_crops.append(crop)
+
+                # If cloud request is taking too long, allow re-send (prevents stalls)
+                if pending_cloud and (time.time() - pending_cloud_since) > PENDING_DEADLINE_S:
+                    pending_cloud = False
 
                 # Trigger recognition
                 if (
@@ -416,6 +443,7 @@ def run_face_loop():
                     try:
                         in_q.put_nowait((current_session_id, crop))
                         pending_cloud = True
+                        pending_cloud_since = time.time()
                     except queue.Full:
                         pass
 
