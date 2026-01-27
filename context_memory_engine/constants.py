@@ -8,7 +8,7 @@ JSON_FILE_PATH = "/home/rekall/Desktop/text.txt"
 SQLITE_WAL = True
 
 CTX_SUM_ENABLE = True
-CTX_SUM_MODEL = "sshleifer/distilbart-cnn-12-6"
+CTX_SUM_MODEL = "gemini-2.5-flash"
 CTX_SUM_MAX = 150
 CTX_SUM_MIN = 20
 
@@ -17,4 +17,4 @@ VAD_FRAME_MS = 20
 VAD_MIN_SPEECH_MS = 300
 VAD_END_SILENCE_MS = 600
 
-SPEAKER_SIM_THRESHOLD = 0.65
+GEMINI_API_KEY = "AIzaSyB28jXf7jIa2p7R4plR_iuWr1FRIFjmy9A"
