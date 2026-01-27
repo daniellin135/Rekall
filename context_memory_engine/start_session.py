@@ -115,7 +115,8 @@ def start_session(face_id: int, stop_event) -> None:
             return
 
         new_ctx = _add_session(face_id, text)
-        context_to_overlay(new_ctx)
+        clear_context_to_overlay()
+        # context_to_overlay(new_ctx)
 
         # Calendar integration (optional)
         from add_to_calendar.google_calendar import create_event
