@@ -25,7 +25,7 @@ API_BASE = os.getenv("CTX_API_BASE", "http://35.209.99.154:5000")
 API_KEY = os.getenv("CTX_API_KEY", "")
 HEADERS = {"X-API-Key": API_KEY} if API_KEY else {}
 
-RATE, CHANS, REC_SEC = 16000, 1, 6
+RATE, CHANS, REC_SEC = 48000, 1, 6
 
 
 def _record_chunk(duration_s: float = REC_SEC) -> np.ndarray:
