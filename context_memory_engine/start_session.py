@@ -21,7 +21,7 @@ from context_memory_engine.constants import (
     VAD_END_SILENCE_MS,
 )
 
-API_BASE = os.getenv("CTX_API_BASE", "http://34.132.6.54:5000")
+API_BASE = os.getenv("CTX_API_BASE", "http://35.209.99.154:5000")
 API_KEY = os.getenv("CTX_API_KEY", "")
 HEADERS = {"X-API-Key": API_KEY} if API_KEY else {}
 

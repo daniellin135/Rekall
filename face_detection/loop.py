@@ -27,6 +27,7 @@ import requests
 import multiprocessing as mp
 from collections import deque
 from typing import Optional, Tuple
+import os
 
 
 # -----------------------
@@ -67,6 +68,10 @@ SHOW_DEBUG_WINDOW = True
 # Server endpoints
 RECOG_SERVER_BASE = "http://35.209.99.154:8000"
 
+# Server authentication
+DEVICE_TOKEN = os.environ["REKALL_DEVICE_TOKEN"]
+AUTH_HEADERS = {"Authorization": f"Bearer {DEVICE_TOKEN}"}
+
 # -----------------------
 # Helpers
 # -----------------------
@@ -95,7 +100,7 @@ def encode_jpg(face_bgr, quality=80) -> Optional[bytes]:
     return jpg.tobytes() if ok else None
 
 
-def enroll_on_server(face_bgr, person_id: Optional[str] = None) -> Optional[str]:
+def enroll_on_server(face_bgr, person_id: Optional[str] = None, session_id: Optional[str] = None) -> Optional[str]:
     """
     POST /enroll to recognition server.
     If person_id is None, server should create new user (user_N).
@@ -106,12 +111,12 @@ def enroll_on_server(face_bgr, person_id: Optional[str] = None) -> Optional[str]
         return None
 
     files = {"image": ("face.jpg", jpg, "image/jpeg")}
-    data = {}
+    data = {"device_id": "pi4", "session_id": session_id}
     if person_id is not None:
         data["person_id"] = person_id
 
     try:
-        r = requests.post(f"{RECOG_SERVER_BASE}/enroll", files=files, data=data, timeout=2.0)
+        r = requests.post(f"{RECOG_SERVER_BASE}/enroll", files=files, data=data, headers=AUTH_HEADERS, timeout=2.0)
         r.raise_for_status()
         out = r.json()
         return out.get("person_id")
@@ -131,6 +136,84 @@ def person_id_to_face_num(pid: str) -> Optional[int]:
         return int(pid)
     except Exception:
         return None
+    
+def iou(a, b):
+    ax1, ay1, ax2, ay2 = a
+    bx1, by1, bx2, by2 = b
+    ix1 = max(ax1, bx1)
+    iy1 = max(ay1, by1)
+    ix2 = min(ax2, bx2)
+    iy2 = min(ay2, by2)
+    iw = max(0, ix2 - ix1)
+    ih = max(0, iy2 - iy1)
+    inter = iw * ih
+    if inter <= 0:
+        return 0.0
+    area_a = max(0, ax2 - ax1) * max(0, ay2 - ay1)
+    area_b = max(0, bx2 - bx1) * max(0, by2 - by1)
+    return inter / float(area_a + area_b - inter + 1e-9)
+
+
+def face_score(box, frame_shape, prev_box=None):
+    """
+    Higher = more likely the 'main' face.
+    Mix: size (close) + center preference (where you're looking) + stability (matches previous).
+    """
+    h, w = frame_shape[:2]
+    x1, y1, x2, y2 = box
+    bw = max(1, x2 - x1)
+    bh = max(1, y2 - y1)
+
+    area_norm = (bw * bh) / float(w * h)
+
+    cx = 0.5 * (x1 + x2)
+    cy = 0.5 * (y1 + y2)
+    dx = (cx - 0.5 * w) / (0.5 * w)
+    dy = (cy - 0.5 * h) / (0.5 * h)
+    center_dist = (dx * dx + dy * dy) ** 0.5
+    center_score = 1.0 - min(1.0, center_dist)  # 1 near center, 0 near edge
+
+    stab = 0.0
+    if prev_box is not None:
+        stab = iou(prev_box, box)
+
+    return 0.60 * area_norm + 0.30 * center_score + 0.10 * stab
+
+
+def pick_primary_face(boxes, frame_shape, current_box, switch_streak,
+                      switch_margin=1.15, switch_need=3, keep_iou=0.35):
+    if not boxes:
+        return None, 0
+
+    # Best candidate by score
+    scored = [(face_score(b, frame_shape, current_box), b) for b in boxes]
+    scored.sort(key=lambda x: x[0], reverse=True)
+    best_score, best_box = scored[0]
+
+    if current_box is None:
+        return best_box, 0
+
+    # Find which detection best matches the current box (same face)
+    best_match = max(boxes, key=lambda b: iou(current_box, b))
+    overlap = iou(current_box, best_match)
+
+    if overlap < keep_iou:
+        # current target probably gone -> switch immediately
+        return best_box, 0
+
+    # IMPORTANT: refresh coordinates to the newest detection for the same face
+    refreshed_current = best_match
+
+    cur_score = face_score(refreshed_current, frame_shape, refreshed_current)
+
+    # Switch only if a different face is clearly better for several ticks
+    if best_score >= cur_score * switch_margin and iou(best_box, refreshed_current) < 0.60:
+        switch_streak += 1
+        if switch_streak >= switch_need:
+            return best_box, 0
+        return refreshed_current, switch_streak
+
+    return refreshed_current, 0
 
 
 # -----------------------
@@ -254,6 +337,7 @@ def run_face_loop():
         min_interval_s=SEND_INTERVAL_S,
         jpeg_quality=JPEG_QUALITY,
         face_size=CLOUD_FACE_SIZE,
+        bearer_token=DEVICE_TOKEN,
     )
 
     # Async recognition plumbing
@@ -268,6 +352,9 @@ def run_face_loop():
     last_faces = []
     no_face_count = 0
     last_detect_t = 0.0
+
+    primary_box = None
+    switch_streak = 0
 
     # Face presence session (camera-side)
     current_session_id = None
@@ -299,10 +386,13 @@ def run_face_loop():
         nonlocal current_session_id, pending_cloud, last_dist, last_conf
         nonlocal enroll_prompt_sent, consecutive_unknown, pending_unknown, last_auto_view_t
         nonlocal active_session, stop_event, last_session_user
+        nonlocal primary_box, switch_streak
 
         current_session_id = None
         pending_cloud = False
         last_dist, last_conf = 1.0, 0.0
+        primary_box = None
+        switch_streak = 0
 
         if enroll_prompt_sent:
             clear_enroll_prompt()
@@ -373,7 +463,7 @@ def run_face_loop():
                             lo, hi = AUTO_VIEW_CONF_BAND
                             if lo <= conf <= hi:
                                 best_crop = recent_crops[-1]
-                                enrolled = enroll_on_server(best_crop, person_id=stable_id)
+                                enrolled = enroll_on_server(best_crop, person_id=stable_id, session_id=current_session_id)
                                 # enrolled = True
                                 if enrolled is not None:
                                     last_auto_view_t = now
@@ -402,7 +492,14 @@ def run_face_loop():
             if faces:
                 no_face_count = 0
 
-                box = pick_largest_face(faces)
+                # box = pick_largest_face(faces)
+                primary_box, switch_streak = pick_primary_face(
+                    faces, frame.shape, primary_box, switch_streak,
+                    switch_margin=1.15,  # 1.10–1.25
+                    switch_need=3,       # 2–4
+                    keep_iou=0.35        # 0.25–0.45
+                )
+                box = primary_box
                 if box is None:
                     continue
 
@@ -499,7 +596,7 @@ def run_face_loop():
             # Press 'y' to enroll unknown
             if key == ord('y') and pending_unknown and len(recent_crops) > 0:
                 best_crop = recent_crops[-1]
-                new_pid = enroll_on_server(best_crop, person_id=None)
+                new_pid = enroll_on_server(best_crop, person_id=None, session_id=current_session_id)
                 if new_pid:
                     print(f"[enroll] enrolled as {new_pid}")
 
