@@ -382,6 +382,9 @@ def run_face_loop():
     # auto view
     last_auto_view_t = 0.0
 
+    # clear file
+    clear_enroll_prompt()
+
     def reset_face_session():
         nonlocal current_session_id, pending_cloud, last_dist, last_conf
         nonlocal enroll_prompt_sent, consecutive_unknown, pending_unknown, last_auto_view_t
