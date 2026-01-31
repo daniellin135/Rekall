@@ -1,0 +1,932 @@
+"""
+document_pipeline.py
+
+Updated: uses create_event(text, when_iso) for calendar scheduling.
+
+What this gives you:
+- Fast document detection + throttled OCR (PaddleOCR with Tesseract fallback)
+- Cloud LLM extraction (Gemini default, Groq optional) with NON-BLOCKING calls so camera stays smooth
+- Optional auto-scheduling to Google Calendar using create_event() (non-blocking)
+
+Returns:
+    {
+      "text": <ocr_text>,
+      "questions": [...],
+      "structured_events": [...],  # from LLM
+      "qa": [...],                 # from LLM
+      "scheduled_events": [...],   # list of {text, when_iso, event_id or error}
+      "llm_pending": bool
+    }
+
+Env vars:
+  OCR_ENGINE=paddle|tesseract
+  DOC_DEBUG=1
+  DOC_DUMP_PADDLE=1
+
+  LLM_PROVIDER=gemini|groq
+  GEMINI_API_KEY=...
+  GEMINI_MODEL=gemini-2.0-flash
+  GROQ_API_KEY=...
+  GROQ_MODEL=llama-3.1-70b-versatile
+
+  DOC_AUTO_SCHEDULE=1
+  DOC_TZ=America/Toronto
+"""
+
+import os
+import re
+import json
+import time
+import hashlib
+import threading
+from typing import Any, Dict, List, Optional, Tuple
+from concurrent.futures import ThreadPoolExecutor, Future
+
+import cv2
+import numpy as np
+
+from add_to_calendar.google_calendar import create_event
+
+# Tesseract optional fallback
+try:
+    import pytesseract
+except Exception:
+    pytesseract = None
+
+# HTTP client for cloud LLM
+try:
+    import requests
+except Exception:
+    requests = None
+
+
+_PADDLE_OCR = None
+_PADDLE_FAILED = False
+
+
+# ============================================================
+# Paddle init
+# ============================================================
+
+def _init_paddle() -> Optional[Any]:
+    global _PADDLE_OCR, _PADDLE_FAILED
+    if _PADDLE_OCR is not None:
+        return _PADDLE_OCR
+    if _PADDLE_FAILED:
+        return None
+
+    try:
+        from paddleocr import PaddleOCR
+        # IMPORTANT: your version doesn't support use_gpu= in constructor
+        _PADDLE_OCR = PaddleOCR(use_angle_cls=True, lang="en")
+        return _PADDLE_OCR
+    except Exception as e:
+        print(f"[doc] PaddleOCR init failed, will use tesseract. Reason: {e}")
+        _PADDLE_FAILED = True
+        _PADDLE_OCR = None
+        return None
+
+
+# ============================================================
+# OCR preprocessing
+# ============================================================
+
+def preprocess_for_paddle(img_bgr: np.ndarray, max_side: int = 960) -> np.ndarray:
+    """
+    Light preprocessing for Paddle:
+    - Resize down to max_side for speed
+    - Contrast boost via CLAHE on L channel
+    """
+    h, w = img_bgr.shape[:2]
+    if max(h, w) > max_side:
+        scale = max_side / float(max(h, w))
+        img_bgr = cv2.resize(img_bgr, (int(w * scale), int(h * scale)), interpolation=cv2.INTER_AREA)
+
+    lab = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2LAB)
+    l, a, b = cv2.split(lab)
+    clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
+    l2 = clahe.apply(l)
+    lab2 = cv2.merge([l2, a, b])
+    out = cv2.cvtColor(lab2, cv2.COLOR_LAB2BGR)
+    return out
+
+
+def preprocess_for_tesseract(img_bgr: np.ndarray, max_side: int = 1200) -> np.ndarray:
+    """
+    Stronger preprocessing for Tesseract:
+    - Resize (upscale if small, downscale if huge)
+    - CLAHE, denoise, adaptive threshold
+    """
+    gray = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2GRAY)
+    h, w = gray.shape[:2]
+
+    longest = max(h, w)
+    if longest < 600:
+        fx = 2.5
+        gray = cv2.resize(gray, None, fx=fx, fy=fx, interpolation=cv2.INTER_CUBIC)
+    elif longest > max_side:
+        scale = max_side / float(longest)
+        gray = cv2.resize(gray, (int(w * scale), int(h * scale)), interpolation=cv2.INTER_AREA)
+
+    clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
+    gray = clahe.apply(gray)
+
+    gray = cv2.fastNlMeansDenoising(gray, h=15)
+
+    th = cv2.adaptiveThreshold(
+        gray, 255,
+        cv2.ADAPTIVE_THRESH_GAUSSIAN_C,
+        cv2.THRESH_BINARY,
+        31, 10
+    )
+    th = cv2.morphologyEx(th, cv2.MORPH_OPEN, np.ones((2, 2), np.uint8), iterations=1)
+    return th
+
+
+# ============================================================
+# Robust Paddle result parsing (handles weird versions)
+# ============================================================
+
+def _try_float(x) -> Optional[float]:
+    try:
+        return float(x)
+    except Exception:
+        return None
+
+
+def _extract_text_conf(obj: Any, out: List[Tuple[str, float]], depth: int = 0, max_depth: int = 8):
+    """
+    Recursively walk arbitrary nested Paddle outputs and collect (text, conf).
+    Works across many PaddleOCR return formats.
+    """
+    if obj is None or depth > max_depth:
+        return
+
+    if isinstance(obj, dict):
+        for tk, sk in [
+            ("text", "score"),
+            ("text", "conf"),
+            ("rec_text", "rec_score"),
+            ("rec_texts", "rec_scores"),
+            ("texts", "scores"),
+        ]:
+            if tk in obj and sk in obj:
+                t = obj.get(tk)
+                s = obj.get(sk)
+
+                if isinstance(t, list) and isinstance(s, list):
+                    for tt, ss in zip(t, s):
+                        tt = (tt or "").strip()
+                        fs = _try_float(ss)
+                        if tt and fs is not None:
+                            out.append((tt, fs))
+                else:
+                    tt = (t or "").strip() if isinstance(t, str) else ""
+                    fs = _try_float(s)
+                    if tt and fs is not None:
+                        out.append((tt, fs))
+
+        for v in obj.values():
+            _extract_text_conf(v, out, depth + 1, max_depth)
+        return
+
+    if isinstance(obj, (list, tuple)):
+        if len(obj) == 2 and isinstance(obj[0], str) and _try_float(obj[1]) is not None:
+            out.append((obj[0].strip(), float(obj[1])))
+            return
+
+        if len(obj) == 2 and isinstance(obj[1], (list, tuple)) and len(obj[1]) == 2 and isinstance(obj[1][0], str):
+            fs = _try_float(obj[1][1])
+            if fs is not None:
+                out.append((obj[1][0].strip(), float(fs)))
+                return
+
+        for it in obj:
+            _extract_text_conf(it, out, depth + 1, max_depth)
+        return
+
+
+def _flatten_paddle_result(result: Any) -> List[Tuple[str, float]]:
+    pairs: List[Tuple[str, float]] = []
+    _extract_text_conf(result, pairs)
+
+    seen = set()
+    out: List[Tuple[str, float]] = []
+    for t, c in pairs:
+        t2 = (t or "").strip()
+        if not t2:
+            continue
+        key = (t2, round(float(c), 4))
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append((t2, float(c)))
+    return out
+
+
+# ============================================================
+# OCR engines
+# ============================================================
+
+def ocr_with_paddle(img_bgr: np.ndarray, max_side: int) -> Tuple[str, Dict[str, Any], np.ndarray]:
+    ocr = _init_paddle()
+    if ocr is None:
+        return "", {
+            "engine": "paddle_unavailable",
+            "word_count": 0,
+            "avg_conf": 0.0,
+            "sample_words": []
+        }, img_bgr
+
+    img_in = preprocess_for_paddle(img_bgr, max_side=max_side)
+
+    # Some Paddle builds behave better with RGB
+    img_rgb = cv2.cvtColor(img_in, cv2.COLOR_BGR2RGB)
+    img_rgb = np.ascontiguousarray(img_rgb, dtype=np.uint8)
+
+    result = ocr.ocr(img_rgb)  # no cls kwarg
+    pairs = _flatten_paddle_result(result)
+
+    if not pairs and os.getenv("DOC_DUMP_PADDLE", "0") == "1":
+        try:
+            with open("debug_paddle_result.txt", "w") as f:
+                f.write(f"type(result)={type(result)}\n")
+                f.write(repr(result)[:20000])
+            print("[doc] Wrote debug_paddle_result.txt (raw OCR output)")
+        except Exception as e:
+            print(f"[doc] Failed to write debug_paddle_result.txt: {e}")
+
+    lines: List[str] = []
+    confs: List[float] = []
+    words: List[str] = []
+
+    for text, conf in pairs:
+        lines.append(text)
+        confs.append(conf)
+        for w in text.split():
+            if len(w) >= 2:
+                words.append(w)
+
+    avg_conf = float(np.mean(confs)) if confs else 0.0
+    full_text = "\n".join(lines).strip()
+
+    return full_text, {
+        "engine": "paddle",
+        "word_count": len(words),
+        "avg_conf": avg_conf * 100.0,
+        "sample_words": words[:12],
+        "line_count": len(lines),
+    }, img_in
+
+
+def ocr_with_tesseract(img_bgr: np.ndarray) -> Tuple[str, Dict[str, Any], np.ndarray]:
+    if pytesseract is None:
+        return "", {"engine": "tesseract_unavailable", "word_count": 0, "avg_conf": 0.0, "sample_words": []}, img_bgr
+
+    prep = preprocess_for_tesseract(img_bgr)
+
+    config = "--oem 3 --psm 4 -l eng"
+    data = pytesseract.image_to_data(prep, output_type=pytesseract.Output.DICT, config=config)
+
+    words: List[str] = []
+    confs: List[int] = []
+    for w, c in zip(data.get("text", []), data.get("conf", [])):
+        w = (w or "").strip()
+        if len(w) >= 2:
+            words.append(w)
+        try:
+            ci = int(float(c))
+            if ci >= 0:
+                confs.append(ci)
+        except Exception:
+            pass
+
+    avg_conf = float(np.mean(confs)) if confs else 0.0
+    text = pytesseract.image_to_string(prep, config=config).strip()
+
+    return text, {
+        "engine": "tesseract",
+        "word_count": len(words),
+        "avg_conf": avg_conf,
+        "sample_words": words[:12],
+    }, prep
+
+
+# ============================================================
+# Document detection + warp
+# ============================================================
+
+def find_document_quad(frame_bgr: np.ndarray, min_area_ratio=0.12, epsilon_frac=0.02):
+    gray = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2GRAY)
+    blur = cv2.GaussianBlur(gray, (5, 5), 0)
+    edges = cv2.Canny(blur, 60, 180)
+    edges = cv2.morphologyEx(edges, cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8), iterations=2)
+
+    cnts, _ = cv2.findContours(edges, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    if not cnts:
+        return None
+
+    h, w = gray.shape[:2]
+    area_thresh = (h * w) * min_area_ratio
+
+    best_quad = None
+    best_area = 0
+
+    for c in cnts:
+        area = cv2.contourArea(c)
+        if area < area_thresh:
+            continue
+        peri = cv2.arcLength(c, True)
+        approx = cv2.approxPolyDP(c, epsilon_frac * peri, True)
+        if len(approx) == 4 and cv2.isContourConvex(approx):
+            if area > best_area:
+                best_area = area
+                best_quad = approx
+
+    if best_quad is None:
+        c = max(cnts, key=cv2.contourArea)
+        if cv2.contourArea(c) < area_thresh:
+            return None
+        box = cv2.boxPoints(cv2.minAreaRect(c))
+        best_quad = box.reshape(-1, 1, 2).astype(int)
+
+    return best_quad
+
+
+def order_points(pts: np.ndarray) -> np.ndarray:
+    pts = pts.reshape(4, 2).astype(np.float32)
+    s = pts.sum(axis=1)
+    diff = np.diff(pts, axis=1).reshape(-1)
+    ordered = np.zeros((4, 2), dtype="float32")
+    ordered[0] = pts[np.argmin(s)]
+    ordered[2] = pts[np.argmax(s)]
+    ordered[1] = pts[np.argmin(diff)]
+    ordered[3] = pts[np.argmax(diff)]
+    return ordered
+
+
+def four_point_warp(image: np.ndarray, pts: np.ndarray) -> np.ndarray:
+    rect = order_points(pts)
+    (tl, tr, br, bl) = rect
+
+    widthA = np.linalg.norm(br - bl)
+    widthB = np.linalg.norm(tr - tl)
+    heightA = np.linalg.norm(tr - br)
+    heightB = np.linalg.norm(tl - bl)
+
+    maxW = max(int(max(widthA, widthB)), 10)
+    maxH = max(int(max(heightA, heightB)), 10)
+
+    dst = np.array(
+        [[0, 0], [maxW - 1, 0], [maxW - 1, maxH - 1], [0, maxH - 1]],
+        dtype="float32",
+    )
+
+    M = cv2.getPerspectiveTransform(rect, dst)
+    return cv2.warpPerspective(image, M, (maxW, maxH))
+
+
+# ============================================================
+# LLM extraction (Gemini default, Groq optional)
+# ============================================================
+
+def _strip_code_fences(s: str) -> str:
+    s = (s or "").strip()
+    if s.startswith("```"):
+        s = re.sub(r"^```[a-zA-Z0-9_-]*\s*", "", s)
+        s = re.sub(r"\s*```$", "", s)
+    return s.strip()
+
+
+def _best_effort_json_load(s: str) -> Optional[dict]:
+    s = _strip_code_fences(s)
+    try:
+        return json.loads(s)
+    except Exception:
+        pass
+
+    # Try to find first JSON object/array inside text
+    m = re.search(r"(\{.*\}|\[.*\])", s, flags=re.DOTALL)
+    if m:
+        try:
+            return json.loads(m.group(1))
+        except Exception:
+            return None
+    return None
+
+
+def _text_hash(s: str) -> str:
+    return hashlib.sha256((s or "").encode("utf-8", errors="ignore")).hexdigest()[:16]
+
+
+def _sanitize_ocr_text(text: str) -> str:
+    """
+    OCR from a live camera often has noise lines like "4:154", "ET", random single chars.
+    Keep lines that have at least some letters, and drop extremely short noise.
+    """
+    lines = [ln.strip() for ln in (text or "").splitlines()]
+    keep: List[str] = []
+    for ln in lines:
+        if not ln:
+            continue
+
+        # Drop pure timestamp-ish lines like "4:1541" or "12:03"
+        if re.fullmatch(r"\d{1,2}:\d{2,4}", ln):
+            continue
+
+        # Drop lines that are just punctuation / tiny fragments
+        if len(ln) <= 2 and not re.search(r"[A-Za-z]", ln):
+            continue
+
+        # Drop lines with almost no letters (common OCR garbage)
+        letters = len(re.findall(r"[A-Za-z]", ln))
+        if letters == 0 and len(ln) <= 4:
+            continue
+
+        keep.append(ln)
+
+    # Also collapse repeated spaces
+    out = "\n".join(keep)
+    out = re.sub(r"[ \t]+", " ", out).strip()
+    return out
+
+
+def llm_extract_from_text(text: str) -> Dict[str, Any]:
+    """
+    Cloud LLM call. KEEP CHEAP: send only OCR text (small).
+    Returns dict with keys: events, qa
+    """
+    provider = os.getenv("LLM_PROVIDER", "gemini").lower().strip()
+    tz_name = os.getenv("DOC_TZ", "America/Toronto")
+    now_local = time.strftime("%Y-%m-%d %H:%M", time.localtime())
+
+    if requests is None:
+        raise RuntimeError("requests not installed. pip install requests")
+
+    # NOTE: We ask for when_iso specifically to work with create_event(text, when_iso)
+    schema_hint = {
+        "events": [
+            {
+                "title": "string",
+                "when_iso": "YYYY-MM-DDTHH:MM:SS-05:00 (ISO with timezone offset)",
+                "end_iso": "optional ISO",
+                "location": "optional",
+                "description": "optional"
+            }
+        ],
+        "qa": [
+            {
+                "question": "string",
+                "answer": "string",
+                "confidence": 0.0
+            }
+        ]
+    }
+
+    prompt = f"""
+You are extracting structured information from OCR text from a photo of a paper.
+
+Current local date and time: {now_local}
+Timezone: {tz_name}
+
+Tasks:
+1) Extract calendar events (including exams, meetings, deadlines, appointments).
+2) For EVERY question found, you MUST include a corresponding entry in "qa".
+If the answer is obvious, answer confidently.
+If unsure, make a best guess and set confidence < 0.5.
+DO NOT return an empty "qa" array if questions exist.
+
+
+Rules:
+- Output STRICT JSON only (no markdown, no commentary).
+- Use this timezone for interpreting dates/times: {tz_name}
+- IMPORTANT: For each event, produce "when_iso" as an ISO timestamp WITH timezone offset.
+  Example: 2026-02-01T15:00:00-05:00
+- If a time is missing, choose a reasonable default (09:00 local).
+- If duration is unknown, you may include end_iso = when_iso + 60 minutes, but it's optional.
+
+Return JSON schema exactly like:
+{json.dumps(schema_hint, indent=2)}
+
+OCR TEXT:
+{text}
+""".strip()
+
+    if provider == "gemini":
+        api_key = os.getenv("GEMINI_API_KEY", "").strip()
+        model = os.getenv("GEMINI_MODEL", "gemini-2.0-flash").strip()
+        if not api_key:
+            raise RuntimeError("Missing GEMINI_API_KEY env var")
+
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+        headers = {"x-goog-api-key": api_key, "Content-Type": "application/json"}
+        body = {"contents": [{"parts": [{"text": prompt}]}]}
+
+        r = requests.post(url, headers=headers, json=body, timeout=25)
+        if r.status_code >= 400:
+            raise RuntimeError(f"Gemini error {r.status_code}: {r.text[:800]}")
+        data = r.json()
+
+        txt = ""
+        try:
+            txt = data["candidates"][0]["content"]["parts"][0]["text"]
+        except Exception:
+            txt = json.dumps(data)[:1200]
+        out = _best_effort_json_load(txt)
+        if out is None:
+            raise RuntimeError(f"Gemini returned non-JSON: {txt[:800]}")
+        return out
+
+    if provider == "groq":
+        api_key = os.getenv("GROQ_API_KEY", "").strip()
+        model = os.getenv("GROQ_MODEL", "llama-3.1-70b-versatile").strip()
+        if not api_key:
+            raise RuntimeError("Missing GROQ_API_KEY env var")
+
+        url = "https://api.groq.com/openai/v1/chat/completions"
+        headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
+        body = {
+            "model": model,
+            "temperature": 0,
+            "messages": [
+                {"role": "system", "content": "Return STRICT JSON only. No markdown. No extra text."},
+                {"role": "user", "content": prompt},
+            ],
+        }
+
+        r = requests.post(url, headers=headers, json=body, timeout=25)
+        if r.status_code >= 400:
+            raise RuntimeError(f"Groq error {r.status_code}: {r.text[:800]}")
+        data = r.json()
+        txt = data["choices"][0]["message"]["content"]
+        out = _best_effort_json_load(txt)
+        if out is None:
+            raise RuntimeError(f"Groq returned non-JSON: {txt[:800]}")
+        return out
+
+    raise RuntimeError(f"Unknown LLM_PROVIDER={provider} (use gemini or groq)")
+
+
+# ============================================================
+# Calendar scheduling via create_event(text, when_iso)
+# ============================================================
+
+def _event_key(text: str, when_iso: str) -> str:
+    return hashlib.sha256(f"{text}|{when_iso}".encode("utf-8", errors="ignore")).hexdigest()[:16]
+
+
+class _CalendarScheduler:
+    """
+    Non-blocking scheduler that:
+    - de-dups events by (text, when_iso)
+    - creates events in background threads so camera loop doesn't hitch
+    """
+    def __init__(self):
+        self._seen = set()
+        self._lock = threading.Lock()
+
+    def schedule(self, events: List[dict]) -> List[Dict[str, Any]]:
+        """
+        Kicks off background creates. Returns a "scheduled_events" list with placeholders.
+        Each item may later be updated (but we keep it simple: we return immediate "queued").
+        """
+        scheduled: List[Dict[str, Any]] = []
+
+        for ev in events or []:
+            title = (ev.get("title") or "Event").strip()
+            when_iso = (ev.get("when_iso") or ev.get("start_iso") or "").strip()
+            if not when_iso:
+                # can't schedule without a timestamp
+                scheduled.append({"text": title, "when_iso": "", "status": "skipped_missing_when"})
+                continue
+
+            key = _event_key(title, when_iso)
+            with self._lock:
+                if key in self._seen:
+                    scheduled.append({"text": title, "when_iso": when_iso, "status": "dedup_skipped"})
+                    continue
+                self._seen.add(key)
+
+            # Fire-and-forget worker
+            scheduled.append({"text": title, "when_iso": when_iso, "status": "queued"})
+
+            def _worker(t=title, w=when_iso):
+                try:
+                    event_id = create_event(text=t, when_iso=w)
+                    print(f"[doc][calendar] created event_id={event_id} title='{t}' when={w}")
+                except Exception as e:
+                    print(f"[doc][calendar] create_event failed for '{t}' @ {w}: {e}")
+
+            threading.Thread(target=_worker, daemon=True).start()
+
+        return scheduled
+
+
+_CAL_SCHED = _CalendarScheduler()
+
+
+# ============================================================
+# DocumentProcessor: throttled OCR + async LLM extraction
+# ============================================================
+
+class DocumentProcessor:
+    """
+    Performance rules:
+    - Do NOT OCR every frame.
+    - Only OCR when a document is present and stable.
+    - LLM runs ASYNC so camera doesn't lag.
+    - Only call LLM when text meaningfully changes.
+    """
+
+    def __init__(
+        self,
+        ocr_interval_secs: float = 2.0,      # reduce lag
+        doc_stable_frames: int = 8,          # avoid OCR while moving
+        paddle_max_side: int = 960,
+        min_words: int = 2,
+        min_avg_conf: float = 10.0,
+        min_doc_area_ratio: float = 0.12,
+        epsilon_frac: float = 0.02,
+
+        # LLM throttling
+        llm_min_interval_secs: float = 8.0,  # don't spam free tiers
+        llm_enabled: bool = True,
+    ):
+        self.ocr_interval_secs = ocr_interval_secs
+        self.doc_stable_frames = doc_stable_frames
+        self.paddle_max_side = paddle_max_side
+
+        self.min_words = min_words
+        self.min_avg_conf = min_avg_conf
+
+        self.min_doc_area_ratio = min_doc_area_ratio
+        self.epsilon_frac = epsilon_frac
+
+        self.llm_min_interval_secs = llm_min_interval_secs
+        self.llm_enabled = llm_enabled
+
+        self._last_ocr_ts = 0.0
+        self._doc_present_count = 0
+        self._last_text: Optional[str] = None
+        self._last_text_hash: Optional[str] = None
+        self._last_emitted_hash: Optional[str] = None
+        self._final_emitted = False
+
+        self._last_llm_ts = 0.0
+        self._llm_future: Optional[Future] = None
+        self._llm_input_hash: Optional[str] = None
+        self._last_llm_result: Optional[Dict[str, Any]] = None
+
+        self._executor = ThreadPoolExecutor(max_workers=1)
+
+        self.debug = os.getenv("DOC_DEBUG", "0") == "1"
+        self.engine = os.getenv("OCR_ENGINE", "paddle").lower()
+
+        # Default to gemini (free-ish) unless you set LLM_PROVIDER
+        self.llm_provider = os.getenv("LLM_PROVIDER", "gemini").lower()
+
+        self.auto_schedule = os.getenv("DOC_AUTO_SCHEDULE", "0") == "1"
+
+        if self.engine == "paddle":
+            _init_paddle()
+
+    def reset(self):
+        self._last_text = None
+        self._last_text_hash = None
+        self._doc_present_count = 0
+
+        self._last_llm_ts = 0.0
+        self._llm_future = None
+        self._llm_input_hash = None
+        self._last_llm_result = None
+
+        self._last_emitted_hash = None
+        self._final_emitted = False
+
+    def _submit_llm_if_needed(self, clean_text: str) -> None:
+        if not self.llm_enabled:
+            return
+
+        now = time.time()
+        if (now - self._last_llm_ts) < self.llm_min_interval_secs:
+            return
+
+        canonical = canonicalize_text_for_hash(clean_text)
+        hsh = _text_hash(canonical)
+        if hsh == self._llm_input_hash:
+            return
+
+        # If a job is running, don't queue a new one (keeps camera smooth)
+        if self._llm_future is not None and not self._llm_future.done():
+            return
+
+        self._last_llm_ts = now
+        self._llm_input_hash = hsh
+
+        self._llm_future = self._executor.submit(llm_extract_from_text, clean_text)
+
+    def _poll_llm_result(self) -> Optional[Dict[str, Any]]:
+        if self._llm_future is None:
+            return None
+        if not self._llm_future.done():
+            return None
+
+        try:
+            res = self._llm_future.result()
+
+            # 🔍 DEBUG: print raw LLM JSON
+            print("\n================ LLM RAW RESPONSE ================\n")
+            print(json.dumps(res, indent=2))
+            print("\n==================================================\n")
+
+            if not isinstance(res, dict):
+                return None
+
+            # normalize keys
+            res.setdefault("events", [])
+            res.setdefault("qa", [])
+            self._last_llm_result = res
+            return res
+
+        except Exception as e:
+            print(f"[doc] LLM extraction failed: {e}")
+            return None
+        finally:
+            self._llm_future = None
+
+
+    def process_document_pipeline(self, frame: np.ndarray) -> Optional[Dict[str, Any]]:
+        # 1) If an async LLM job finished, return its structured output (even if OCR doesn't fire this tick)
+        llm_ready = self._poll_llm_result()
+        if llm_ready is not None and self._last_text:
+            if self._last_text_hash == self._last_emitted_hash:
+                return None
+            if self._final_emitted:
+                return None
+
+            self._last_emitted_hash = self._last_text_hash
+            self._final_emitted = True
+
+            scheduled_events: List[Dict[str, Any]] = []
+            if self.auto_schedule and llm_ready.get("events"):
+                try:
+                    # Non-blocking scheduling (background threads)
+                    scheduled_events = _CAL_SCHED.schedule(llm_ready.get("events", []))
+                except Exception as e:
+                    print(f"[doc] auto-schedule failed: {e}")
+
+            out = {
+                "text": self._last_text,
+                "questions": [ln.strip() for ln in self._last_text.splitlines() if ln.strip().endswith("?")],
+                "structured_events": llm_ready.get("events", []),
+                "qa": llm_ready.get("qa", []),
+                "scheduled_events": scheduled_events,
+                "llm_pending": False,
+            }
+            return out
+
+        # 2) Throttle OCR
+        now = time.time()
+        if (now - self._last_ocr_ts) < self.ocr_interval_secs:
+            # print("trying to ocr_interval_secs")
+            return None
+        if frame is None or frame.size == 0:
+            # print("frae is 0")
+            return None
+
+        # print("im here before quad")
+
+        # 3) Cheap doc detect
+        quad = find_document_quad(
+            frame,
+            min_area_ratio=self.min_doc_area_ratio,
+            epsilon_frac=self.epsilon_frac
+        )
+
+        # print("im here after quas")
+
+        if quad is None:
+            # print("quad is none")
+            self._doc_present_count = 0
+            self._final_emitted = False
+            return None
+
+        self._doc_present_count += 1
+        if self._doc_present_count < self.doc_stable_frames:
+            # print("less stable")
+            return None
+
+        self._last_ocr_ts = now
+
+        # 4) Warp to doc
+        doc_img = four_point_warp(frame, quad)
+        h, w = doc_img.shape[:2]
+        if h < 200 or w < 200:
+            doc_img = frame
+
+        # 5) OCR
+        if self.engine == "paddle":
+            text, metrics, debug_img = ocr_with_paddle(doc_img, max_side=self.paddle_max_side)
+
+            if metrics.get("engine") == "paddle_unavailable":
+                text, metrics, debug_img = ocr_with_tesseract(doc_img)
+
+            # If paddle returns nothing, try center crop then tesseract
+            if metrics.get("engine") == "paddle" and metrics.get("word_count", 0) == 0:
+                H, W = frame.shape[:2]
+                cx1, cy1 = int(W * 0.15), int(H * 0.15)
+                cx2, cy2 = int(W * 0.85), int(H * 0.85)
+                center = frame[cy1:cy2, cx1:cx2]
+
+                t2, m2, dbg2 = ocr_with_paddle(center, max_side=self.paddle_max_side)
+                if m2.get("word_count", 0) > 0:
+                    text, metrics, debug_img = t2, m2, dbg2
+                else:
+                    t3, m3, dbg3 = ocr_with_tesseract(doc_img)
+                    if m3.get("word_count", 0) > 0:
+                        text, metrics, debug_img = t3, m3, dbg3
+        else:
+            text, metrics, debug_img = ocr_with_tesseract(doc_img)
+
+        print(f"[doc] engine={metrics.get('engine')} words={metrics.get('word_count', 0)} avg_conf={metrics.get('avg_conf', 0.0):.1f}")
+        print(f"[doc] sample words: {metrics.get('sample_words', [])}")
+
+        if self.debug:
+            cv2.imwrite("debug_doc_warp.jpg", doc_img)
+            cv2.imwrite("debug_doc_ocr_input.jpg", debug_img)
+
+        # 6) Quality gate
+        if metrics.get("word_count", 0) < self.min_words or metrics.get("avg_conf", 0.0) < self.min_avg_conf:
+            print("[doc] no text heuristic triggered")
+            return None
+
+        text = (text or "").strip()
+        if not text:
+            return None
+
+        # 7) Sanitize OCR and skip repeats
+        clean_text = _sanitize_ocr_text(text)
+        if not clean_text:
+            return None
+
+        hsh = _text_hash(clean_text)
+        if hsh == self._last_text_hash:
+            return None
+
+        self._last_text = clean_text
+        self._last_text_hash = hsh
+        self._final_emitted = False
+
+        # 8) Start async LLM extraction (non-blocking)
+        if self.llm_enabled:
+            try:
+                self._submit_llm_if_needed(clean_text)
+            except Exception as e:
+                print(f"[doc] LLM submit failed: {e}")
+
+        # quick local questions (LLM will do better when ready)
+        local_questions = [ln.strip() for ln in clean_text.splitlines() if ln.strip().endswith("?")]
+
+        # Return immediately so camera stays smooth
+
+        if hsh == self._last_emitted_hash:
+            return None
+
+        return {
+            "text": clean_text,
+            "questions": local_questions,
+            "structured_events": [],
+            "qa": [],
+            "scheduled_events": [],
+            "llm_pending": True if (self._llm_future is not None and not self._llm_future.done()) else False
+        }
+
+
+def canonicalize_text_for_hash(text: str) -> str:
+    lines = []
+
+    for ln in text.splitlines():
+        ln = ln.lower().strip()
+
+        # keep questions
+        if ln.endswith("?"):
+            lines.append(ln)
+            continue
+
+        # keep exam / event lines
+        if any(k in ln for k in ["exam", "test", "quiz", "assignment", "deadline", "due"]):
+            lines.append(ln)
+            continue
+
+        # keep explicit dates / times
+        if re.search(r"\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\b", ln):
+            lines.append(ln)
+            continue
+        if re.search(r"\b\d{1,2}:\d{2}\b", ln):
+            lines.append(ln)
+            continue
+
+    # normalize whitespace + sort for stability
+    canon = "\n".join(sorted(set(lines)))
+    canon = re.sub(r"\s+", " ", canon).strip()
+    return canon

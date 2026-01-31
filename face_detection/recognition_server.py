@@ -9,13 +9,17 @@ import numpy as np
 import hnswlib
 import onnxruntime as ort
 from PIL import Image
-from flask import Flask, request, g
+from flask import Flask, request, g, jsonify
 
 from facenet_pytorch import MTCNN
 
 from functools import wraps
 import logging, json, time
 from logging.handlers import RotatingFileHandler
+import threading
+
+# ---- Document pipeline imports ----
+from face_detection.document_pipeline import DocumentProcessor
 
 # LOGGING
 AUDIT_LOG_PATH = os.getenv("AUDIT_LOG_PATH", "audit.log")
@@ -55,6 +59,18 @@ ACCEPT_DISTANCE = float(os.getenv("ACCEPT_DISTANCE", "0.35"))
 # App init
 app = Flask(__name__)
 
+# -----------------------
+# Document processing (server-side)
+# -----------------------
+_DOC_PROC_LOCK = threading.Lock()
+_DOC_PROC = DocumentProcessor(
+    ocr_interval_secs=0.0,        # server: process each request
+    doc_stable_frames=1,          # single image request
+    paddle_max_side=960,          # tune for speed/quality
+    llm_min_interval_secs=0.0,    # allow each request
+    llm_enabled=True,
+)
+
 # Logging
 @app.before_request
 def _audit_start():
@@ -67,7 +83,7 @@ def _audit_end(resp):
 
         event = {
             "ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-            "endpoint": request.path,          # "/recognize" or "/enroll"
+            "endpoint": request.path,
             "device_id": request.form.get("device_id") or request.args.get("device_id"),
             "session_id": request.form.get("session_id") or request.args.get("session_id"),
             "status": resp.status_code,
@@ -126,6 +142,8 @@ def decode_image_from_request() -> Optional[np.ndarray]:
     if "image" not in request.files:
         return None
     data = request.files["image"].read()
+    if not data:
+        return None
     arr = np.frombuffer(data, dtype=np.uint8)
     img = cv2.imdecode(arr, cv2.IMREAD_COLOR)
     return img
@@ -187,11 +205,11 @@ def require_auth(fn):
 
         # Expect: "Bearer <token>"
         if not auth.startswith("Bearer "):
-            return {"error": "missing auth"}, 401
+            return jsonify({"error": "missing auth"}), 401
 
         token = auth.split(" ", 1)[1].strip()
         if token != DEVICE_TOKEN:
-            return {"error": "invalid auth"}, 401
+            return jsonify({"error": "invalid auth"}), 401
 
         return fn(*args, **kwargs)
     return wrapper
@@ -280,6 +298,56 @@ def enroll() -> Tuple[Dict[str, Any], int]:
     emb = embed_face(face_112)
     label = enroll_embedding(person_id, emb)
     return {"ok": True, "person_id": person_id, "label": label}, 200
+
+
+@app.route("/doc_process", methods=["POST"])
+@require_auth
+def doc_process():
+    """
+    Input: multipart form with 'image'
+    Output:
+      {
+        "text": "...",
+        "questions": [...],
+        "structured_events": [...],
+        "qa": [...],
+        "scheduled_events": [...],
+        "llm_pending": bool
+      }
+    """
+    img = decode_image_from_request()
+    if img is None:
+        return jsonify({"error": "missing multipart field 'image'"}), 400
+
+    # isolate state per request
+    with _DOC_PROC_LOCK:
+        _DOC_PROC.reset()
+
+        out = _DOC_PROC.process_document_pipeline(img)
+
+        # No doc or no text
+        if out is None:
+            return jsonify({
+                "text": "",
+                "questions": [],
+                "structured_events": [],
+                "qa": [],
+                "scheduled_events": [],
+                "llm_pending": False,
+            }), 200
+
+        # Poll until LLM ready (bounded)
+        if out.get("llm_pending", False):
+            t0 = time.time()
+            while (time.time() - t0) < 10.0:
+                time.sleep(0.08)
+                out2 = _DOC_PROC.process_document_pipeline(img)
+                if out2 is not None:
+                    out = out2
+                if not out.get("llm_pending", False):
+                    break
+
+        return jsonify(out), 200
 
 
 if __name__ == "__main__":

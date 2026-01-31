@@ -1,4 +1,4 @@
-# ./loop.py 
+# ./loop.py
 """
 Cloud-recognition + local session runner (mic capture) version.
 
@@ -8,6 +8,11 @@ Cloud-recognition + local session runner (mic capture) version.
   which records microphone audio and calls the Context Engine endpoints.
 - Unknown faces trigger your existing enroll prompt logic; pressing 'y' enrolls
   a new user on the server, then starts a session for that new user.
+
+DOC CLOUD VERSION (minimal change):
+- When NO face is present, we periodically send a downsized JPEG frame to
+  POST /doc_process on your server (OCR + LLM happens on server).
+- This is non-blocking: done in a worker thread so the camera loop stays smooth.
 """
 
 from __future__ import annotations
@@ -28,6 +33,7 @@ import multiprocessing as mp
 from collections import deque
 from typing import Optional, Tuple
 import os
+import json
 
 
 # -----------------------
@@ -38,7 +44,7 @@ REJECT_T = 0.50   # distance >= reject → definitely unknown
 
 # Faster voting
 VOTE_N = 5
-VOTE_K = 2 
+VOTE_K = 2
 
 UNKNOWN_THRESHOLD = 5
 MISSING_THRESHOLD = 4
@@ -73,6 +79,16 @@ DEVICE_TOKEN = os.environ["REKALL_DEVICE_TOKEN"]
 AUTH_HEADERS = {"Authorization": f"Bearer {DEVICE_TOKEN}"}
 
 # -----------------------
+# Document -> cloud
+# -----------------------
+DOC_SERVER_URL = f"{RECOG_SERVER_BASE}/doc_process"
+DOC_SEND_INTERVAL_S = 2.0       # send at most every 2 seconds
+DOC_TIMEOUT_S = 12.0            # OCR+LLM may take time on server
+DOC_JPEG_QUALITY = 55
+DOC_MAX_EDGE = 720
+DOC_MIN_NO_FACE_S = 0.8         # wait this long after face disappears before sending docs
+
+# -----------------------
 # Helpers
 # -----------------------
 def pick_largest_face(boxes):
@@ -99,6 +115,18 @@ def encode_jpg(face_bgr, quality=80) -> Optional[bytes]:
     ok, jpg = cv2.imencode(".jpg", face_bgr, [int(cv2.IMWRITE_JPEG_QUALITY), int(quality)])
     return jpg.tobytes() if ok else None
 
+def resize_max_edge_local(img, max_edge=720):
+    h, w = img.shape[:2]
+    m = max(h, w)
+    if m <= max_edge:
+        return img
+    s = max_edge / float(m)
+    return cv2.resize(img, (int(w * s), int(h * s)), interpolation=cv2.INTER_AREA)
+
+
+def encode_jpg_frame(bgr, quality=55) -> Optional[bytes]:
+    ok, jpg = cv2.imencode(".jpg", bgr, [int(cv2.IMWRITE_JPEG_QUALITY), int(quality)])
+    return jpg.tobytes() if ok else None
 
 def enroll_on_server(face_bgr, person_id: Optional[str] = None, session_id: Optional[str] = None) -> Optional[str]:
     """
@@ -136,7 +164,7 @@ def person_id_to_face_num(pid: str) -> Optional[int]:
         return int(pid)
     except Exception:
         return None
-    
+
 def iou(a, b):
     ax1, ay1, ax2, ay2 = a
     bx1, by1, bx2, by2 = b
@@ -261,7 +289,7 @@ class IdentitySmoother:
 
 
 # -----------------------
-# Cloud worker thread
+# Face cloud worker thread
 # -----------------------
 def cloud_worker(stop_evt, in_q: queue.Queue, out_q: queue.Queue, cloud: CloudRecognizer):
     """
@@ -286,11 +314,40 @@ def cloud_worker(stop_evt, in_q: queue.Queue, out_q: queue.Queue, cloud: CloudRe
         pid = resp.get("person_id", "Unknown")
         dist = float(resp.get("distance", 1.0))
         conf = float(resp.get("confidence", 0.0))
-        # pid = "user1"
-        # dist = 0.2
-        # conf = 0.4
         out_q.put((session_id, pid, dist, conf))
 
+
+# -----------------------
+# Doc cloud worker thread
+# -----------------------
+def doc_worker(stop_evt, in_q: queue.Queue, out_q: queue.Queue):
+    """
+    in_q:  (req_id, frame_bgr)
+    out_q: (req_id, result_dict)
+    """
+    while not stop_evt.is_set():
+        try:
+            item = in_q.get(timeout=0.1)
+        except queue.Empty:
+            continue
+
+        if item is None:
+            break
+
+        req_id, frame = item
+        try:
+            frame2 = resize_max_edge_local(frame, DOC_MAX_EDGE)
+            jpg = encode_jpg_frame(frame2, DOC_JPEG_QUALITY)
+            if jpg is None:
+                out_q.put((req_id, {"error": "encode_failed"}))
+                continue
+
+            files = {"image": ("doc.jpg", jpg, "image/jpeg")}
+            r = requests.post(DOC_SERVER_URL, files=files, headers=AUTH_HEADERS, timeout=DOC_TIMEOUT_S)
+            r.raise_for_status()
+            out_q.put((req_id, r.json()))
+        except Exception as e:
+            out_q.put((req_id, {"error": f"doc_request_failed: {str(e)}"}))
 
 # -----------------------
 # Session process control (local mic capture)
@@ -340,7 +397,7 @@ def run_face_loop():
         bearer_token=DEVICE_TOKEN,
     )
 
-    # Async recognition plumbing
+    # Async recognition plumbing (face)
     in_q = queue.Queue(maxsize=1)
     out_q = queue.Queue()
     cloud_stop = threading.Event()
@@ -367,7 +424,7 @@ def run_face_loop():
     last_dist = 1.0
     last_conf = 0.0
 
-    # Unknown/enroll state (mirrors original)
+    # Unknown/enroll state
     enroll_prompt_sent = False
     consecutive_unknown = 0
     pending_unknown = False
@@ -385,11 +442,27 @@ def run_face_loop():
     # clear file
     clear_enroll_prompt()
 
+    # -----------------------
+    # DOC CLOUD plumbing
+    # -----------------------
+    doc_in_q = queue.Queue(maxsize=1)
+    doc_out_q = queue.Queue()
+    doc_stop = threading.Event()
+    doc_t = threading.Thread(target=doc_worker, args=(doc_stop, doc_in_q, doc_out_q), daemon=True)
+    doc_t.start()
+
+    pending_doc = False
+    pending_doc_id = None
+    last_doc_send_t = 0.0
+    no_face_since = None
+    doc_req_counter = 0
+
     def reset_face_session():
         nonlocal current_session_id, pending_cloud, last_dist, last_conf
         nonlocal enroll_prompt_sent, consecutive_unknown, pending_unknown, last_auto_view_t
         nonlocal active_session, stop_event, last_session_user
         nonlocal primary_box, switch_streak
+        nonlocal pending_doc, pending_doc_id, no_face_since
 
         current_session_id = None
         pending_cloud = False
@@ -417,6 +490,13 @@ def run_face_loop():
         id_smoother.last_id = "Unknown"
         id_smoother.hist.clear()
 
+        # reset doc state
+        pending_doc = False
+        pending_doc_id = None
+        no_face_since = None
+        flush_queue(doc_in_q)
+        flush_queue(doc_out_q)
+
     try:
         while True:
             ret, frame = stream.read()
@@ -430,7 +510,7 @@ def run_face_loop():
 
             faces = last_faces
 
-            # --- Drain cloud results ---
+            # --- Drain face cloud results ---
             while True:
                 try:
                     sid, pid, dist, conf = out_q.get_nowait()
@@ -461,15 +541,14 @@ def run_face_loop():
 
                     # Auto add “new view” (server-side) if match is plausible
                     if AUTO_VIEW_ENABLED and len(recent_crops) > 0:
-                        now = time.time()
-                        if (now - last_auto_view_t) >= AUTO_VIEW_MIN_INTERVAL_S:
+                        now2 = time.time()
+                        if (now2 - last_auto_view_t) >= AUTO_VIEW_MIN_INTERVAL_S:
                             lo, hi = AUTO_VIEW_CONF_BAND
                             if lo <= conf <= hi:
                                 best_crop = recent_crops[-1]
                                 enrolled = enroll_on_server(best_crop, person_id=stable_id, session_id=current_session_id)
-                                # enrolled = True
                                 if enrolled is not None:
-                                    last_auto_view_t = now
+                                    last_auto_view_t = now2
                                     print(f"[auto-view] added view for {stable_id} (conf={conf:.2f})")
 
                 else:
@@ -486,21 +565,45 @@ def run_face_loop():
                             send_enroll_prompt()
                             enroll_prompt_sent = True
 
-                    # If user becomes unknown, stop session (optional, but matches “switch away” behavior)
+                    # If user becomes unknown, stop session
                     if last_session_user is not None:
                         active_session, stop_event = stop_active_session(active_session, stop_event)
                         last_session_user = None
 
+            # --- Drain doc cloud results ---
+            while True:
+                try:
+                    rid, res = doc_out_q.get_nowait()
+                except queue.Empty:
+                    break
+
+                if not pending_doc or rid != pending_doc_id:
+                    continue
+
+                pending_doc = False
+                pending_doc_id = None
+
+                if res.get("error"):
+                    print("[doc-cloud] error:", res["error"])
+                else:
+                    print("\n[doc-cloud] structured output")
+                    txt = res.get("text", "")
+                    if txt:
+                        print(txt[:800])
+                    print("Events:", json.dumps(res.get("structured_events", []), indent=2))
+                    print("QA:", json.dumps(res.get("qa", []), indent=2))
+
             # --- Main per-frame logic ---
             if faces:
+                no_face_since = None
                 no_face_count = 0
 
                 # box = pick_largest_face(faces)
                 primary_box, switch_streak = pick_primary_face(
                     faces, frame.shape, primary_box, switch_streak,
-                    switch_margin=1.15,  # 1.10–1.25
-                    switch_need=3,       # 2–4
-                    keep_iou=0.35        # 0.25–0.45
+                    switch_margin=1.15,
+                    switch_need=3,
+                    keep_iou=0.35
                 )
                 box = primary_box
                 if box is None:
@@ -528,7 +631,7 @@ def run_face_loop():
                 if crop.size != 0:
                     recent_crops.append(crop)
 
-                # If cloud request is taking too long, allow re-send (prevents stalls)
+                # If cloud request is taking too long, allow re-send
                 if pending_cloud and (time.time() - pending_cloud_since) > PENDING_DEADLINE_S:
                     pending_cloud = False
 
@@ -553,14 +656,13 @@ def run_face_loop():
 
                     if stable_label == "Unknown":
                         label = "Unknown"
-                        color = (0, 255, 255)  # yellow
+                        color = (0, 255, 255)
                     else:
                         label = stable_label
-                        color = (0, 255, 0)    # green
+                        color = (0, 255, 0)
 
                     cv2.rectangle(frame, (x1, y1), (x2, y2), color, 2)
 
-                    # ---- TOP-RIGHT TEXT ----
                     font = cv2.FONT_HERSHEY_SIMPLEX
                     scale = 0.7
                     thickness = 2
@@ -577,13 +679,41 @@ def run_face_loop():
             else:
                 no_face_count += 1
                 if no_face_count >= MISSING_THRESHOLD:
-                    reset_face_session()
+                    # Only reset face-related state if we were previously in a face session
+                    if current_session_id is not None or primary_box is not None or last_session_user is not None:
+                        reset_face_session()
                     no_face_count = 0
 
-                # Document pipeline when no face
                 if enroll_prompt_sent:
                     clear_enroll_prompt()
                     enroll_prompt_sent = False
+
+                if no_face_since is None:
+                    no_face_since = time.time()
+                    last_doc_send_t = time.time() - DOC_SEND_INTERVAL_S   # allow immediate send after 0.8s
+
+                # -----------------------
+                # DOC CLOUD send (rate-limited, non-blocking)
+                # -----------------------
+                now2 = time.time()
+                can_send_doc = (
+                    (now2 - no_face_since) >= DOC_MIN_NO_FACE_S
+                    and (now2 - last_doc_send_t) >= DOC_SEND_INTERVAL_S
+                    and (not pending_doc)
+                )
+
+                if can_send_doc:
+                    doc_req_counter += 1
+                    pending_doc_id = f"doc_{doc_req_counter}"
+                    flush_queue(doc_in_q)
+                    try:
+                        # send a copy to avoid reuse/mutation issues
+                        doc_in_q.put_nowait((pending_doc_id, frame.copy()))
+                        pending_doc = True
+                        last_doc_send_t = now2
+                    except queue.Full:
+                        pending_doc = False
+                        pending_doc_id = None
 
             # --- UI / key handling ---
             if SHOW_DEBUG_WINDOW:
@@ -626,7 +756,17 @@ def run_face_loop():
         except Exception:
             pass
 
+        doc_stop.set()
+        try:
+            doc_in_q.put_nowait(None)
+        except Exception:
+            pass
+
         active_session, stop_event = stop_active_session(active_session, stop_event)
 
         stream.release()
         cv2.destroyAllWindows()
+
+
+if __name__ == "__main__":
+    run_face_loop()
