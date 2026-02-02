@@ -353,11 +353,62 @@ def ocr_with_tesseract(img_bgr: np.ndarray) -> Tuple[str, Dict[str, Any], np.nda
 
 #     return best_quad
 
-def find_document_quad(frame_bgr: np.ndarray, min_area_ratio=0.12, epsilon_frac=0.02):
+# def find_document_quad(frame_bgr: np.ndarray, min_area_ratio=0.12, epsilon_frac=0.02):
+#     h0, w0 = frame_bgr.shape[:2]
+
+#     # Downscale for speed
+#     max_edge = 640
+#     scale = 1.0
+#     if max(h0, w0) > max_edge:
+#         scale = max_edge / float(max(h0, w0))
+#         frame_small = cv2.resize(frame_bgr, (int(w0 * scale), int(h0 * scale)), interpolation=cv2.INTER_AREA)
+#     else:
+#         frame_small = frame_bgr
+
+#     gray = cv2.cvtColor(frame_small, cv2.COLOR_BGR2GRAY)
+#     blur = cv2.GaussianBlur(gray, (5, 5), 0)
+#     edges = cv2.Canny(blur, 60, 180)
+#     edges = cv2.morphologyEx(edges, cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8), iterations=1)
+
+#     cnts, _ = cv2.findContours(edges, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+#     if not cnts:
+#         return None
+
+#     h, w = gray.shape[:2]
+#     area_thresh = (h * w) * min_area_ratio
+
+#     best_quad = None
+#     best_area = 0
+
+#     for c in cnts:
+#         area = cv2.contourArea(c)
+#         if area < area_thresh:
+#             continue
+#         peri = cv2.arcLength(c, True)
+#         approx = cv2.approxPolyDP(c, epsilon_frac * peri, True)
+#         if len(approx) == 4 and cv2.isContourConvex(approx):
+#             if area > best_area:
+#                 best_area = area
+#                 best_quad = approx
+
+#     if best_quad is None:
+#         c = max(cnts, key=cv2.contourArea)
+#         if cv2.contourArea(c) < area_thresh:
+#             return None
+#         box = cv2.boxPoints(cv2.minAreaRect(c))
+#         best_quad = box.reshape(-1, 1, 2).astype(int)
+
+#     # Map back to original coordinates
+#     if scale != 1.0:
+#         best_quad = (best_quad.astype(np.float32) / scale).astype(int)
+
+#     return best_quad
+
+def find_document_quad(frame_bgr: np.ndarray, min_area_ratio=0.05, epsilon_frac=0.02):
     h0, w0 = frame_bgr.shape[:2]
 
-    # Downscale for speed
-    max_edge = 640
+    # Downscale for speed (but not too small)
+    max_edge = 960  # was 640
     scale = 1.0
     if max(h0, w0) > max_edge:
         scale = max_edge / float(max(h0, w0))
@@ -366,11 +417,18 @@ def find_document_quad(frame_bgr: np.ndarray, min_area_ratio=0.12, epsilon_frac=
         frame_small = frame_bgr
 
     gray = cv2.cvtColor(frame_small, cv2.COLOR_BGR2GRAY)
-    blur = cv2.GaussianBlur(gray, (5, 5), 0)
-    edges = cv2.Canny(blur, 60, 180)
-    edges = cv2.morphologyEx(edges, cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8), iterations=1)
+    gray = cv2.GaussianBlur(gray, (5, 5), 0)
 
-    cnts, _ = cv2.findContours(edges, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    # Boost contrast a bit (helps paper edges)
+    gray = cv2.equalizeHist(gray)
+
+    edges = cv2.Canny(gray, 30, 120)  # was 60,180
+
+    # Stronger linking
+    edges = cv2.dilate(edges, np.ones((3, 3), np.uint8), iterations=1)
+    edges = cv2.morphologyEx(edges, cv2.MORPH_CLOSE, np.ones((7, 7), np.uint8), iterations=2)
+
+    cnts, _ = cv2.findContours(edges, cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE)  # was RETR_EXTERNAL
     if not cnts:
         return None
 
@@ -398,7 +456,6 @@ def find_document_quad(frame_bgr: np.ndarray, min_area_ratio=0.12, epsilon_frac=
         box = cv2.boxPoints(cv2.minAreaRect(c))
         best_quad = box.reshape(-1, 1, 2).astype(int)
 
-    # Map back to original coordinates
     if scale != 1.0:
         best_quad = (best_quad.astype(np.float32) / scale).astype(int)
 
@@ -804,7 +861,7 @@ class DocumentProcessor:
         # Default to gemini (free-ish) unless you set LLM_PROVIDER
         self.llm_provider = os.getenv("LLM_PROVIDER", "gemini").lower()
 
-        self.auto_schedule = os.getenv("DOC_AUTO_SCHEDULE", "0") == "1"
+        self.auto_schedule = True
 
         # Overlay state
         self._overlay_doc_hash: Optional[str] = None   # which doc hash is currently displayed
@@ -945,7 +1002,7 @@ class DocumentProcessor:
         # print("im here after quas")
 
         if quad is None:
-            # print("quad is none")
+            print("quad is none")
             self._doc_present_count = 0
             self._final_emitted = False
             return None
