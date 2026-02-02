@@ -46,6 +46,7 @@ import cv2
 import numpy as np
 
 from add_to_calendar.google_calendar import create_event
+from face_detection.utils import write_doc_status, write_qa_to_text_file, clear_enroll_prompt
 
 # Tesseract optional fallback
 try:
@@ -316,11 +317,58 @@ def ocr_with_tesseract(img_bgr: np.ndarray) -> Tuple[str, Dict[str, Any], np.nda
 # Document detection + warp
 # ============================================================
 
+# def find_document_quad(frame_bgr: np.ndarray, min_area_ratio=0.12, epsilon_frac=0.02):
+#     gray = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2GRAY)
+#     blur = cv2.GaussianBlur(gray, (5, 5), 0)
+#     edges = cv2.Canny(blur, 60, 180)
+#     edges = cv2.morphologyEx(edges, cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8), iterations=2)
+
+#     cnts, _ = cv2.findContours(edges, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+#     if not cnts:
+#         return None
+
+#     h, w = gray.shape[:2]
+#     area_thresh = (h * w) * min_area_ratio
+
+#     best_quad = None
+#     best_area = 0
+
+#     for c in cnts:
+#         area = cv2.contourArea(c)
+#         if area < area_thresh:
+#             continue
+#         peri = cv2.arcLength(c, True)
+#         approx = cv2.approxPolyDP(c, epsilon_frac * peri, True)
+#         if len(approx) == 4 and cv2.isContourConvex(approx):
+#             if area > best_area:
+#                 best_area = area
+#                 best_quad = approx
+
+#     if best_quad is None:
+#         c = max(cnts, key=cv2.contourArea)
+#         if cv2.contourArea(c) < area_thresh:
+#             return None
+#         box = cv2.boxPoints(cv2.minAreaRect(c))
+#         best_quad = box.reshape(-1, 1, 2).astype(int)
+
+#     return best_quad
+
 def find_document_quad(frame_bgr: np.ndarray, min_area_ratio=0.12, epsilon_frac=0.02):
-    gray = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2GRAY)
+    h0, w0 = frame_bgr.shape[:2]
+
+    # Downscale for speed
+    max_edge = 640
+    scale = 1.0
+    if max(h0, w0) > max_edge:
+        scale = max_edge / float(max(h0, w0))
+        frame_small = cv2.resize(frame_bgr, (int(w0 * scale), int(h0 * scale)), interpolation=cv2.INTER_AREA)
+    else:
+        frame_small = frame_bgr
+
+    gray = cv2.cvtColor(frame_small, cv2.COLOR_BGR2GRAY)
     blur = cv2.GaussianBlur(gray, (5, 5), 0)
     edges = cv2.Canny(blur, 60, 180)
-    edges = cv2.morphologyEx(edges, cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8), iterations=2)
+    edges = cv2.morphologyEx(edges, cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8), iterations=1)
 
     cnts, _ = cv2.findContours(edges, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
     if not cnts:
@@ -349,6 +397,10 @@ def find_document_quad(frame_bgr: np.ndarray, min_area_ratio=0.12, epsilon_frac=
             return None
         box = cv2.boxPoints(cv2.minAreaRect(c))
         best_quad = box.reshape(-1, 1, 2).astype(int)
+
+    # Map back to original coordinates
+    if scale != 1.0:
+        best_quad = (best_quad.astype(np.float32) / scale).astype(int)
 
     return best_quad
 
@@ -496,6 +548,15 @@ If the answer is obvious, answer confidently.
 If unsure, make a best guess and set confidence < 0.5.
 DO NOT return an empty "qa" array if questions exist.
 
+OCR CLEANUP RULES:
+- The OCR text may contain typos or missing spaces.
+- When extracting questions, you MUST correct obvious OCR mistakes in the question text:
+  - spacing issues (e.g., "is5+10" -> "is 5 + 10")
+  - common misspellings (e.g., "poipulation" -> "population", "minster" -> "minister")
+  - duplicated punctuation (e.g., "have??" -> "have?")
+- Do NOT change the meaning of the question.
+- Do NOT change numbers, dates, or names unless it is clearly an OCR character error.
+- Output the corrected version in the "question" field.
 
 Rules:
 - Output STRICT JSON only (no markdown, no commentary).
@@ -504,6 +565,13 @@ Rules:
   Example: 2026-02-01T15:00:00-05:00
 - If a time is missing, choose a reasonable default (09:00 local).
 - If duration is unknown, you may include end_iso = when_iso + 60 minutes, but it's optional.
+
+QA RULES (VERY IMPORTANT):
+- Only include items in "qa" if the OCR text contains an explicit question mark "?".
+- Do NOT invent questions.
+- If there are no explicit questions, return "qa": [].
+- If the question is general knowledge (e.g., countries, capitals, population rankings), answer confidently from world knowledge. 
+Do not say 'unsure' unless the question is ambiguous.
 
 Return JSON schema exactly like:
 {json.dumps(schema_hint, indent=2)}
@@ -607,7 +675,6 @@ class _CalendarScheduler:
                     continue
                 self._seen.add(key)
 
-            # Fire-and-forget worker
             scheduled.append({"text": title, "when_iso": when_iso, "status": "queued"})
 
             def _worker(t=title, w=when_iso):
@@ -626,35 +693,82 @@ _CAL_SCHED = _CalendarScheduler()
 
 
 # ============================================================
+# Canonicalize OCR for stable hashing (prevents “Reading…” spam)
+# ============================================================
+
+def canonicalize_text_for_hash(text: str) -> str:
+    """
+    Build a stable representation that doesn't change with tiny OCR jitter.
+    Only keep:
+      - question lines (end with '?')
+      - event-ish lines (exam/test/quiz/etc)
+      - explicit month names
+      - explicit times like 2:00
+    """
+    lines: List[str] = []
+
+    for ln in (text or "").splitlines():
+        ln = ln.lower().strip()
+
+        if not ln:
+            continue
+
+        if ln.endswith("?"):
+            lines.append(ln)
+            continue
+
+        if any(k in ln for k in ["exam", "test", "quiz", "assignment", "deadline", "due"]):
+            lines.append(ln)
+            continue
+
+        if re.search(r"\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\b", ln):
+            lines.append(ln)
+            continue
+
+        if re.search(r"\b\d{1,2}:\d{2}\b", ln):
+            lines.append(ln)
+            continue
+
+    canon = "\n".join(sorted(set(lines)))
+    canon = re.sub(r"\s+", " ", canon).strip()
+    return canon
+
+
+# ============================================================
 # DocumentProcessor: throttled OCR + async LLM extraction
 # ============================================================
 
 class DocumentProcessor:
     """
-    Performance rules:
-    - Do NOT OCR every frame.
-    - Only OCR when a document is present and stable.
-    - LLM runs ASYNC so camera doesn't lag.
-    - Only call LLM when text meaningfully changes.
+    Overlay rules (your requested behavior):
+    - Show "Reading document…" only when NEW doc text is detected
+      (based on canonical hash, not raw OCR).
+    - Once QA is written, keep QA displayed until doc text changes.
+    - Do not re-write "Reading…" while QA is already showing for same doc.
     """
 
     def __init__(
         self,
         ocr_interval_secs: float = 2.0,      # reduce lag
         doc_stable_frames: int = 8,          # avoid OCR while moving
-        paddle_max_side: int = 960,
+        paddle_max_side: int = 640,
         min_words: int = 2,
         min_avg_conf: float = 10.0,
         min_doc_area_ratio: float = 0.12,
         epsilon_frac: float = 0.02,
+        doc_detect_hz: float = 15.0,
+        _last_doc_detect_ts: float = 0.0,
 
         # LLM throttling
-        llm_min_interval_secs: float = 8.0,  # don't spam free tiers
+        llm_min_interval_secs: float = 8.0,
         llm_enabled: bool = True,
     ):
         self.ocr_interval_secs = ocr_interval_secs
         self.doc_stable_frames = doc_stable_frames
         self.paddle_max_side = paddle_max_side
+
+        self.doc_detect_hz = doc_detect_hz
+        self._last_doc_detect_ts = _last_doc_detect_ts
 
         self.min_words = min_words
         self.min_avg_conf = min_avg_conf
@@ -668,18 +782,23 @@ class DocumentProcessor:
         self._last_ocr_ts = 0.0
         self._doc_present_count = 0
         self._last_text: Optional[str] = None
-        self._last_text_hash: Optional[str] = None
-        self._last_emitted_hash: Optional[str] = None
+
+        # stable doc hash (canonical), not raw OCR
+        self._doc_hash: Optional[str] = None
+
+        # emission guard
+        self._last_emitted_doc_hash: Optional[str] = None
         self._final_emitted = False
 
+        # LLM state
         self._last_llm_ts = 0.0
         self._llm_future: Optional[Future] = None
-        self._llm_input_hash: Optional[str] = None
+        self._llm_input_hash: Optional[str] = None  # canonical hash used to submit
         self._last_llm_result: Optional[Dict[str, Any]] = None
 
         self._executor = ThreadPoolExecutor(max_workers=1)
 
-        self.debug = os.getenv("DOC_DEBUG", "0") == "1"
+        self.debug = True
         self.engine = os.getenv("OCR_ENGINE", "paddle").lower()
 
         # Default to gemini (free-ish) unless you set LLM_PROVIDER
@@ -687,23 +806,30 @@ class DocumentProcessor:
 
         self.auto_schedule = os.getenv("DOC_AUTO_SCHEDULE", "0") == "1"
 
+        # Overlay state
+        self._overlay_doc_hash: Optional[str] = None   # which doc hash is currently displayed
+        self._overlay_mode: str = "idle"               # "idle" | "reading" | "qa"
+
         if self.engine == "paddle":
             _init_paddle()
 
     def reset(self):
         self._last_text = None
-        self._last_text_hash = None
         self._doc_present_count = 0
+
+        self._doc_hash = None
+        self._last_emitted_doc_hash = None
+        self._final_emitted = False
 
         self._last_llm_ts = 0.0
         self._llm_future = None
         self._llm_input_hash = None
         self._last_llm_result = None
 
-        self._last_emitted_hash = None
-        self._final_emitted = False
+        self._overlay_doc_hash = None
+        self._overlay_mode = "idle"
 
-    def _submit_llm_if_needed(self, clean_text: str) -> None:
+    def _submit_llm_if_needed(self, clean_text: str, doc_hash: str) -> None:
         if not self.llm_enabled:
             return
 
@@ -711,9 +837,7 @@ class DocumentProcessor:
         if (now - self._last_llm_ts) < self.llm_min_interval_secs:
             return
 
-        canonical = canonicalize_text_for_hash(clean_text)
-        hsh = _text_hash(canonical)
-        if hsh == self._llm_input_hash:
+        if doc_hash == self._llm_input_hash:
             return
 
         # If a job is running, don't queue a new one (keeps camera smooth)
@@ -721,7 +845,7 @@ class DocumentProcessor:
             return
 
         self._last_llm_ts = now
-        self._llm_input_hash = hsh
+        self._llm_input_hash = doc_hash
 
         self._llm_future = self._executor.submit(llm_extract_from_text, clean_text)
 
@@ -756,15 +880,16 @@ class DocumentProcessor:
 
 
     def process_document_pipeline(self, frame: np.ndarray) -> Optional[Dict[str, Any]]:
-        # 1) If an async LLM job finished, return its structured output (even if OCR doesn't fire this tick)
+        # 1) If an async LLM job finished, finalize output and write QA overlay ONCE
         llm_ready = self._poll_llm_result()
-        if llm_ready is not None and self._last_text:
-            if self._last_text_hash == self._last_emitted_hash:
+        if llm_ready is not None and self._last_text and self._doc_hash:
+            # Only emit once per doc hash
+            if self._doc_hash == self._last_emitted_doc_hash:
                 return None
             if self._final_emitted:
                 return None
 
-            self._last_emitted_hash = self._last_text_hash
+            self._last_emitted_doc_hash = self._doc_hash
             self._final_emitted = True
 
             scheduled_events: List[Dict[str, Any]] = []
@@ -775,7 +900,24 @@ class DocumentProcessor:
                 except Exception as e:
                     print(f"[doc] auto-schedule failed: {e}")
 
-            out = {
+
+            # Write QA to overlay ONCE for this doc hash; keep it until doc changes
+            try:
+                qa = llm_ready.get("qa", []) or []
+                if qa:
+                    clear_enroll_prompt() # to clear file
+                    write_qa_to_text_file(qa, max_qa=5)
+                    self._overlay_mode = "qa"
+                    self._overlay_doc_hash = self._doc_hash
+                else:
+                    # no QA; clear reading overlay
+                    write_doc_status("")
+                    self._overlay_mode = "idle"
+                    self._overlay_doc_hash = self._doc_hash
+            except Exception as e:
+                print(f"[doc] overlay write failed: {e}")
+
+            return {
                 "text": self._last_text,
                 "questions": [ln.strip() for ln in self._last_text.splitlines() if ln.strip().endswith("?")],
                 "structured_events": llm_ready.get("events", []),
@@ -783,20 +925,17 @@ class DocumentProcessor:
                 "scheduled_events": scheduled_events,
                 "llm_pending": False,
             }
-            return out
 
-        # 2) Throttle OCR
-        now = time.time()
-        if (now - self._last_ocr_ts) < self.ocr_interval_secs:
-            # print("trying to ocr_interval_secs")
-            return None
+        # Guards
         if frame is None or frame.size == 0:
-            # print("frae is 0")
             return None
+        
+        now = time.time()
+        if (now - self._last_doc_detect_ts) < (1.0 / self.doc_detect_hz):
+            return None
+        self._last_doc_detect_ts = now
 
-        # print("im here before quad")
-
-        # 3) Cheap doc detect
+        # 2) ALWAYS do cheap doc detection so stability can accumulate per frame
         quad = find_document_quad(
             frame,
             min_area_ratio=self.min_doc_area_ratio,
@@ -813,9 +952,14 @@ class DocumentProcessor:
 
         self._doc_present_count += 1
         if self._doc_present_count < self.doc_stable_frames:
-            # print("less stable")
+            if self.debug:
+                print(f"[doc] less stable ({self._doc_present_count}/{self.doc_stable_frames})")
             return None
 
+        # 3) Throttle OCR ONLY (after stability is achieved)
+        now = time.time()
+        if (now - self._last_ocr_ts) < self.ocr_interval_secs:
+            return None
         self._last_ocr_ts = now
 
         # 4) Warp to doc
@@ -848,16 +992,18 @@ class DocumentProcessor:
         else:
             text, metrics, debug_img = ocr_with_tesseract(doc_img)
 
-        print(f"[doc] engine={metrics.get('engine')} words={metrics.get('word_count', 0)} avg_conf={metrics.get('avg_conf', 0.0):.1f}")
-        print(f"[doc] sample words: {metrics.get('sample_words', [])}")
-
         if self.debug:
-            cv2.imwrite("debug_doc_warp.jpg", doc_img)
-            cv2.imwrite("debug_doc_ocr_input.jpg", debug_img)
+            print(f"[doc] engine={metrics.get('engine')} words={metrics.get('word_count', 0)} avg_conf={metrics.get('avg_conf', 0.0):.1f}")
+            print(f"[doc] sample words: {metrics.get('sample_words', [])}")
+
+        # if self.debug:
+        #     cv2.imwrite("debug_doc_warp.jpg", doc_img)
+        #     cv2.imwrite("debug_doc_ocr_input.jpg", debug_img)
 
         # 6) Quality gate
         if metrics.get("word_count", 0) < self.min_words or metrics.get("avg_conf", 0.0) < self.min_avg_conf:
-            print("[doc] no text heuristic triggered")
+            if self.debug:
+                print("[doc] no text heuristic triggered")
             return None
 
         text = (text or "").strip()
@@ -869,64 +1015,47 @@ class DocumentProcessor:
         if not clean_text:
             return None
 
-        hsh = _text_hash(clean_text)
-        if hsh == self._last_text_hash:
+        # STABLE doc hash (canonical) to prevent jitter from being “new text”
+        canon = canonicalize_text_for_hash(clean_text)
+        doc_hash = _text_hash(canon)
+
+        # If canonical doc content hasn't changed, do nothing
+        if doc_hash == self._doc_hash:
             return None
 
+        # New doc content detected
         self._last_text = clean_text
-        self._last_text_hash = hsh
+        self._doc_hash = doc_hash
         self._final_emitted = False
+        self._last_emitted_doc_hash = None  # allow emission for new doc
+
+        # Show "Reading…" only once per NEW doc hash, and only if QA isn't already shown
+        # (QA will always correspond to this same doc_hash; we only enter here on changes)
+        if self._overlay_doc_hash != doc_hash or self._overlay_mode != "reading":
+            try:
+                write_doc_status("Reading document…")
+                print("Reading document…")
+            except Exception:
+                pass
+            self._overlay_doc_hash = doc_hash
+            self._overlay_mode = "reading"
+
 
         # 8) Start async LLM extraction (non-blocking)
         if self.llm_enabled:
             try:
-                self._submit_llm_if_needed(clean_text)
+                self._submit_llm_if_needed(clean_text, doc_hash=doc_hash)
             except Exception as e:
                 print(f"[doc] LLM submit failed: {e}")
-
-        # quick local questions (LLM will do better when ready)
-        local_questions = [ln.strip() for ln in clean_text.splitlines() if ln.strip().endswith("?")]
-
-        # Return immediately so camera stays smooth
-
-        if hsh == self._last_emitted_hash:
             return None
 
+        # LLM disabled: emit immediately
+        local_questions = [ln.strip() for ln in clean_text.splitlines() if ln.strip().endswith("?")]
         return {
             "text": clean_text,
             "questions": local_questions,
             "structured_events": [],
             "qa": [],
             "scheduled_events": [],
-            "llm_pending": True if (self._llm_future is not None and not self._llm_future.done()) else False
+            "llm_pending": False
         }
-
-
-def canonicalize_text_for_hash(text: str) -> str:
-    lines = []
-
-    for ln in text.splitlines():
-        ln = ln.lower().strip()
-
-        # keep questions
-        if ln.endswith("?"):
-            lines.append(ln)
-            continue
-
-        # keep exam / event lines
-        if any(k in ln for k in ["exam", "test", "quiz", "assignment", "deadline", "due"]):
-            lines.append(ln)
-            continue
-
-        # keep explicit dates / times
-        if re.search(r"\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\b", ln):
-            lines.append(ln)
-            continue
-        if re.search(r"\b\d{1,2}:\d{2}\b", ln):
-            lines.append(ln)
-            continue
-
-    # normalize whitespace + sort for stability
-    canon = "\n".join(sorted(set(lines)))
-    canon = re.sub(r"\s+", " ", canon).strip()
-    return canon

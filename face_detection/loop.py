@@ -20,7 +20,7 @@ from __future__ import annotations
 from face_detection.camera import get_camera_stream
 from face_detection.detection import FaceDetector
 from face_detection.cloud_client import CloudRecognizer
-from face_detection.utils import crop_with_padding, send_enroll_prompt, clear_enroll_prompt, resize_max_edge
+from face_detection.utils import crop_with_padding, send_enroll_prompt, clear_enroll_prompt, resize_max_edge, write_qa_to_text_file
 from context_memory_engine.start_session import start_session
 
 import cv2
@@ -349,6 +349,43 @@ def doc_worker(stop_evt, in_q: queue.Queue, out_q: queue.Queue):
         except Exception as e:
             out_q.put((req_id, {"error": f"doc_request_failed: {str(e)}"}))
 
+# # DOCUMENT LOCAL TEST
+# from face_detection.document_pipeline import DocumentProcessor
+
+# _doc_proc = DocumentProcessor(
+#     ocr_interval_secs=0.8,
+#     doc_stable_frames=2,     # IMPORTANT for worker mode
+#     llm_min_interval_secs=6.0,
+#     llm_enabled=True,
+#     paddle_max_side=640,
+# )
+
+# def doc_worker(stop_evt, in_q: queue.Queue, out_q: queue.Queue):
+#     """
+#     in_q:  (req_id, frame_bgr)
+#     out_q: (req_id, result_dict_or_none)
+#     """
+#     while not stop_evt.is_set():
+#         try:
+#             item = in_q.get(timeout=0.1)
+#         except queue.Empty:
+#             continue
+
+#         if item is None:
+#             break
+
+#         req_id, frame = item
+
+#         try:
+#             res = _doc_proc.process_document_pipeline(frame)
+
+#             # ALWAYS ACK so the main loop can clear pending_doc
+#             out_q.put((req_id, res))
+
+#         except Exception as e:
+#             out_q.put((req_id, {"error": f"doc_local_failed: {str(e)}"}))
+
+
 # -----------------------
 # Session process control (local mic capture)
 # -----------------------
@@ -583,8 +620,12 @@ def run_face_loop():
                 pending_doc = False
                 pending_doc_id = None
 
-                if res.get("error"):
-                    print("[doc-cloud] error:", res["error"])
+                # if nothing new this tick, just ignore
+                if res is None:
+                    continue
+
+                if isinstance(res, dict) and res.get("error"):
+                    print("[doc] error:", res["error"])
                 else:
                     print("\n[doc-cloud] structured output")
                     txt = res.get("text", "")
@@ -592,6 +633,11 @@ def run_face_loop():
                         print(txt[:800])
                     print("Events:", json.dumps(res.get("structured_events", []), indent=2))
                     print("QA:", json.dumps(res.get("qa", []), indent=2))
+
+                # qa = res.get("qa", []) or []
+                # if qa and not enroll_prompt_sent:
+                #     clear_enroll_prompt() # to clear file
+                #     write_qa_to_text_file(qa, max_qa=5)
 
             # --- Main per-frame logic ---
             if faces:

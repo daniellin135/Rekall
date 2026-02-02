@@ -66,7 +66,7 @@ _DOC_PROC_LOCK = threading.Lock()
 _DOC_PROC = DocumentProcessor(
     ocr_interval_secs=0.0,        # server: process each request
     doc_stable_frames=1,          # single image request
-    paddle_max_side=960,          # tune for speed/quality
+    paddle_max_side=640,          # tune for speed/quality
     llm_min_interval_secs=0.0,    # allow each request
     llm_enabled=True,
 )
