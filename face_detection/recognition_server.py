@@ -330,6 +330,7 @@ def doc_process():
             "qa": [],
             "scheduled_events": [],
             "llm_pending": False,
+            "file": " ",
         }), 200
     
 
@@ -349,6 +350,7 @@ def doc_process():
             "qa": [],
             "scheduled_events": [],
             "llm_pending": True,
+            "file": " "
         }), 200
 
     return jsonify(out), 200

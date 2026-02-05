@@ -839,6 +839,8 @@ class DocumentProcessor:
         self._llm_submitted = False
         self._llm_failed = False
 
+        self._pending_file_msg: Optional[Any] = None   # can be str or qa list
+
         self._last_ocr_ts = 0.0
         self._doc_present_count = 0
         self._last_text: Optional[str] = None
@@ -891,6 +893,7 @@ class DocumentProcessor:
 
         self._overlay_doc_hash = None
         self._overlay_mode = "idle"
+        self._pending_file_msg = None
 
     def _submit_llm_if_needed(self, clean_text: str, doc_hash: str) -> None:
         if not self.llm_enabled:
@@ -951,12 +954,15 @@ class DocumentProcessor:
         if self._locked_quad is not None or self._doc_consumed:
             print("[doc] face appeared -> resetting document state")
 
-        write_doc_status(" ")
+        # write_doc_status(" ")
+        print("clearing doc")
         self._locked_quad = None
         self._doc_present_count = 0
         self._doc_consumed = False
         self._final_emitted = False
         self._llm_submitted = False
+        self._pending_file_msg = None
+
 
     def looks_like_paper(self, doc_img: np.ndarray) -> bool:
         """
@@ -984,12 +990,30 @@ class DocumentProcessor:
         # ------------------------------------------------------------
         llm_ready = self._poll_llm_result()
 
+        # If LLM is still running and we have a pending UI message, send it once
+        # if (self._llm_future is not None) and (not self._llm_future.done()):
+        #     if self._pending_file_msg is not None:
+        #         msg = self._pending_file_msg
+        #         self._pending_file_msg = None   # only once
+        #         return {
+        #             "text": self._last_text or "",
+        #             "questions": [],
+        #             "structured_events": [],
+        #             "qa": [],
+        #             "scheduled_events": [],
+        #             "llm_pending": True,
+        #             "file": msg,
+        #         }
+        #     return None
+
+
         # LLM failed for this page -> show retry message
         if self._llm_failed and self._locked_quad is not None and not self._final_emitted:
             self._final_emitted = True
             self._doc_consumed = True
 
-            write_doc_status("Couldn't read this page.\nPlease try again.")
+            # write_doc_status("Couldn't read this page.\nPlease try again.")
+            print("Couldn't read this page.\nPlease try again.")
             print("[doc] LLM failed -> ask user to retry")
 
             return {
@@ -999,6 +1023,7 @@ class DocumentProcessor:
                 "qa": [],
                 "scheduled_events": [],
                 "llm_pending": False,
+                "file": "Couldn't read this page.\nPlease try again.", 
             }
 
         if llm_ready is not None and self._last_text and not self._final_emitted:
@@ -1015,18 +1040,19 @@ class DocumentProcessor:
 
 
             # Write QA to overlay ONCE for this doc hash; keep it until doc changes
-            try:
+            # try:
                 qa = llm_ready.get("qa", []) or []
-                if qa:
-                    clear_enroll_prompt() # to clear file
-                    write_qa_to_text_file(qa, max_qa=5)
-                    self._overlay_mode = "qa"
-                else:
-                    # no QA; clear reading overlay
-                    write_doc_status(" ")
-                    self._overlay_mode = "idle"
-            except Exception as e:
-                print(f"[doc] overlay write failed: {e}")
+            #     if qa:
+            #         write_qa_to_text_file(qa, max_qa=5)
+            #         self._overlay_mode = "qa"
+            #     else:
+            #         # no QA; clear reading overlay
+            #         write_doc_status(" ")
+            #         self._overlay_mode = "idle"
+            # except Exception as e:
+            #     print(f"[doc] overlay write failed: {e}")
+            self._pending_file_msg = None
+            print(qa)
 
             return {
                 "text": self._last_text,
@@ -1035,6 +1061,7 @@ class DocumentProcessor:
                 "qa": llm_ready.get("qa", []),
                 "scheduled_events": scheduled_events,
                 "llm_pending": False,
+                "file": qa,
             }
 
         # Guards
@@ -1108,9 +1135,18 @@ class DocumentProcessor:
             self._doc_hash = None
 
             # Clear UI feedback
-            write_doc_status(" ")
+            # write_doc_status(" ")
+            print("clearing doc")
 
-            return None
+            return {
+                "text": self._last_text or "",
+                "questions": [],
+                "structured_events": [],
+                "qa": [],
+                "scheduled_events": [],
+                "llm_pending": False,
+                "file": " ", 
+            }
 
         # 5) OCR
         if self.engine == "paddle":
@@ -1146,8 +1182,17 @@ class DocumentProcessor:
             self._doc_hash = None
 
             # Clear UI
-            write_doc_status("Did not find clear text, retrying... ")
-            return None
+            # write_doc_status("Did not find clear text, retrying... ")
+            print("Couldn't read this page.\nPlease try again.")
+            return {
+                "text": self._last_text or "",
+                "questions": [],
+                "structured_events": [],
+                "qa": [],
+                "scheduled_events": [],
+                "llm_pending": False,
+                "file": "Did not find clear text, retrying... ", 
+            }
         
         # If document already fully processed, do nothing until it disappears
         if self._doc_consumed:
@@ -1155,9 +1200,9 @@ class DocumentProcessor:
             return None
         
         # Indicate that doc is being processed
-        if not self._llm_submitted:
-            write_doc_status("Reading document…")
-            print("Reading document…")
+        # if not self._llm_submitted:
+            # write_doc_status("Reading document…")
+            # print("Reading document…")
 
         # 7) Sanitize OCR and skip repeats
         clean_text = _sanitize_ocr_text(text)
@@ -1172,8 +1217,17 @@ class DocumentProcessor:
             self._doc_hash = None
 
             # Clear UI
-            write_doc_status("Did not find clear text, retrying... ")
-            return None
+            # write_doc_status("Did not find clear text, retrying... ")
+            print("Couldn't read this page.\nPlease try again.")
+            return {
+                "text": self._last_text or "",
+                "questions": [],
+                "structured_events": [],
+                "qa": [],
+                "scheduled_events": [],
+                "llm_pending": False,
+                "file": "Did not find clear text, retrying... ", 
+            }
 
         self._last_text = clean_text
 
@@ -1181,5 +1235,18 @@ class DocumentProcessor:
         if self.llm_enabled and not self._llm_submitted:
             self._llm_submitted = True
             self._llm_future = self._executor.submit(llm_extract_from_text, clean_text)
+
+            # queue a one-time UI update for the Pi
+            self._pending_file_msg = "Reading document…"
+            print("reading document")
+            return {
+                "text": self._last_text or "",
+                "questions": [],
+                "structured_events": [],
+                "qa": [],
+                "scheduled_events": [],
+                "llm_pending": True,
+                "file": self._pending_file_msg,
+            }
 
         return None
