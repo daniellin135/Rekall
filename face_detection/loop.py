@@ -357,7 +357,9 @@ def doc_worker(stop_evt, in_q: queue.Queue, out_q: queue.Queue):
 #     doc_stable_frames=2,     # IMPORTANT for worker mode
 #     llm_min_interval_secs=6.0,
 #     llm_enabled=True,
-#     paddle_max_side=640,
+#     paddle_max_side=512,
+#     min_doc_area_ratio=0.05, 
+#     epsilon_frac=0.05,
 # )
 
 # def doc_worker(stop_evt, in_q: queue.Queue, out_q: queue.Queue):
@@ -641,6 +643,19 @@ def run_face_loop():
 
             # --- Main per-frame logic ---
             if faces:
+                if no_face_since is not None:
+                    # _doc_proc.on_face_present() // LOCAL VERSION
+                    data = {"face_present": "1"}
+                    try:
+                        requests.post(
+                            DOC_SERVER_URL,
+                            data=data,
+                            headers=AUTH_HEADERS,
+                            timeout=DOC_TIMEOUT_S
+                        )
+                    except requests.exceptions.RequestException as e:
+                        print(f"[doc] server unavailable: {e}")
+                
                 no_face_since = None
                 no_face_count = 0
 

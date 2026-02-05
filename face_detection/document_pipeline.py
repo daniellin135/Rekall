@@ -611,6 +611,7 @@ OCR CLEANUP RULES:
   - spacing issues (e.g., "is5+10" -> "is 5 + 10")
   - common misspellings (e.g., "poipulation" -> "population", "minster" -> "minister")
   - duplicated punctuation (e.g., "have??" -> "have?")
+  - missing spaces in words (e.g., "issky" -> "is sky")
 - Do NOT change the meaning of the question.
 - Do NOT change numbers, dates, or names unless it is clearly an OCR character error.
 - Output the corrected version in the "question" field.
@@ -809,7 +810,7 @@ class DocumentProcessor:
         ocr_interval_secs: float = 2.0,      # reduce lag
         doc_stable_frames: int = 8,          # avoid OCR while moving
         paddle_max_side: int = 640,
-        min_words: int = 2,
+        min_words: int = 10,
         min_avg_conf: float = 10.0,
         min_doc_area_ratio: float = 0.12,
         epsilon_frac: float = 0.02,
@@ -835,10 +836,15 @@ class DocumentProcessor:
 
         self.llm_min_interval_secs = llm_min_interval_secs
         self.llm_enabled = llm_enabled
+        self._llm_submitted = False
+        self._llm_failed = False
 
         self._last_ocr_ts = 0.0
         self._doc_present_count = 0
         self._last_text: Optional[str] = None
+
+        self._locked_quad = None        # holds the quad once locked
+        self._doc_consumed = False     # True after LLM output is emitted
 
         # stable doc hash (canonical), not raw OCR
         self._doc_hash: Optional[str] = None
@@ -914,6 +920,7 @@ class DocumentProcessor:
 
         try:
             res = self._llm_future.result()
+            self._llm_failed = False
 
             # 🔍 DEBUG: print raw LLM JSON
             print("\n================ LLM RAW RESPONSE ================\n")
@@ -931,23 +938,72 @@ class DocumentProcessor:
 
         except Exception as e:
             print(f"[doc] LLM extraction failed: {e}")
+            self._llm_failed = True
             return None
         finally:
             self._llm_future = None
 
+    def on_face_present(self):
+        """
+        Called when a face becomes visible.
+        Forces document pipeline to unlock/reset.
+        """
+        if self._locked_quad is not None or self._doc_consumed:
+            print("[doc] face appeared -> resetting document state")
+
+        write_doc_status(" ")
+        self._locked_quad = None
+        self._doc_present_count = 0
+        self._doc_consumed = False
+        self._final_emitted = False
+        self._llm_submitted = False
+
+    def looks_like_paper(self, doc_img: np.ndarray) -> bool:
+        """
+        Heuristic: paper is bright and low-texture.
+        """
+        gray = cv2.cvtColor(doc_img, cv2.COLOR_BGR2GRAY)
+
+        # 1) Brightness check
+        mean_intensity = np.mean(gray)
+        if mean_intensity < 100:   # paper is usually bright
+            print("not bright, mean intensity is: ", mean_intensity)
+            return False
+
+        # 2) Texture check (Laplacian variance)
+        texture = cv2.Laplacian(gray, cv2.CV_64F).var()
+        if texture > 250:          # paper is smooth
+            print("not smooth, texture is: ", texture)
+            return False
+
+        return True
 
     def process_document_pipeline(self, frame: np.ndarray) -> Optional[Dict[str, Any]]:
-        # 1) If an async LLM job finished, finalize output and write QA overlay ONCE
+        # ------------------------------------------------------------
+        # 1) Poll async LLM result FIRST (non-blocking)
+        # ------------------------------------------------------------
         llm_ready = self._poll_llm_result()
-        if llm_ready is not None and self._last_text and self._doc_hash:
-            # Only emit once per doc hash
-            if self._doc_hash == self._last_emitted_doc_hash:
-                return None
-            if self._final_emitted:
-                return None
 
-            self._last_emitted_doc_hash = self._doc_hash
+        # LLM failed for this page -> show retry message
+        if self._llm_failed and self._locked_quad is not None and not self._final_emitted:
             self._final_emitted = True
+            self._doc_consumed = True
+
+            write_doc_status("Couldn't read this page.\nPlease try again.")
+            print("[doc] LLM failed -> ask user to retry")
+
+            return {
+                "text": self._last_text or "",
+                "questions": [],
+                "structured_events": [],
+                "qa": [],
+                "scheduled_events": [],
+                "llm_pending": False,
+            }
+
+        if llm_ready is not None and self._last_text and not self._final_emitted:
+            self._final_emitted = True
+            self._doc_consumed = True
 
             scheduled_events: List[Dict[str, Any]] = []
             if self.auto_schedule and llm_ready.get("events"):
@@ -965,18 +1021,16 @@ class DocumentProcessor:
                     clear_enroll_prompt() # to clear file
                     write_qa_to_text_file(qa, max_qa=5)
                     self._overlay_mode = "qa"
-                    self._overlay_doc_hash = self._doc_hash
                 else:
                     # no QA; clear reading overlay
-                    write_doc_status("")
+                    write_doc_status(" ")
                     self._overlay_mode = "idle"
-                    self._overlay_doc_hash = self._doc_hash
             except Exception as e:
                 print(f"[doc] overlay write failed: {e}")
 
             return {
                 "text": self._last_text,
-                "questions": [ln.strip() for ln in self._last_text.splitlines() if ln.strip().endswith("?")],
+                "questions": [ln for ln in self._last_text.splitlines() if ln.strip().endswith("?")],
                 "structured_events": llm_ready.get("events", []),
                 "qa": llm_ready.get("qa", []),
                 "scheduled_events": scheduled_events,
@@ -992,7 +1046,9 @@ class DocumentProcessor:
             return None
         self._last_doc_detect_ts = now
 
-        # 2) ALWAYS do cheap doc detection so stability can accumulate per frame
+        # ------------------------------------------------------------
+        # 3) Detect document quad EVERY frame
+        # ------------------------------------------------------------
         quad = find_document_quad(
             frame,
             min_area_ratio=self.min_doc_area_ratio,
@@ -1003,8 +1059,15 @@ class DocumentProcessor:
 
         if quad is None:
             print("quad is none")
+            if self._locked_quad is not None:
+                # Document fully removed → unlock for next page
+                print("[doc] document left view, unlocking")
+            self._locked_quad = None
             self._doc_present_count = 0
+            self._doc_consumed = False
             self._final_emitted = False
+            self._llm_submitted = False
+            self._last_text = None
             return None
 
         self._doc_present_count += 1
@@ -1012,6 +1075,11 @@ class DocumentProcessor:
             if self.debug:
                 print(f"[doc] less stable ({self._doc_present_count}/{self.doc_stable_frames})")
             return None
+        
+        # Lock quad on first stable detection
+        if self._locked_quad is None:
+            self._locked_quad = quad
+            print("[doc] quad locked")
 
         # 3) Throttle OCR ONLY (after stability is achieved)
         now = time.time()
@@ -1019,100 +1087,99 @@ class DocumentProcessor:
             return None
         self._last_ocr_ts = now
 
-        # 4) Warp to doc
-        doc_img = four_point_warp(frame, quad)
-        h, w = doc_img.shape[:2]
-        if h < 200 or w < 200:
+        # ------------------------------------------------------------
+        # 9) Warp + OCR
+        # ------------------------------------------------------------
+        doc_img = four_point_warp(frame, self._locked_quad)
+        if doc_img.shape[0] < 200 or doc_img.shape[1] < 200:
             doc_img = frame
+
+        if not self.looks_like_paper(doc_img):
+            if self.debug:
+                print("[doc] quad rejected (not paper-like)")
+
+            # FULL document reset (but doc-only)
+            self._locked_quad = None
+            self._doc_present_count = 0
+            self._doc_consumed = False
+            self._final_emitted = False
+            self._llm_submitted = False
+            self._last_text = None
+            self._doc_hash = None
+
+            # Clear UI feedback
+            write_doc_status(" ")
+
+            return None
 
         # 5) OCR
         if self.engine == "paddle":
-            text, metrics, debug_img = ocr_with_paddle(doc_img, max_side=self.paddle_max_side)
-
+            text, metrics, _ = ocr_with_paddle(doc_img, max_side=self.paddle_max_side)
             if metrics.get("engine") == "paddle_unavailable":
-                text, metrics, debug_img = ocr_with_tesseract(doc_img)
-
-            # If paddle returns nothing, try center crop then tesseract
-            if metrics.get("engine") == "paddle" and metrics.get("word_count", 0) == 0:
-                H, W = frame.shape[:2]
-                cx1, cy1 = int(W * 0.15), int(H * 0.15)
-                cx2, cy2 = int(W * 0.85), int(H * 0.85)
-                center = frame[cy1:cy2, cx1:cx2]
-
-                t2, m2, dbg2 = ocr_with_paddle(center, max_side=self.paddle_max_side)
-                if m2.get("word_count", 0) > 0:
-                    text, metrics, debug_img = t2, m2, dbg2
-                else:
-                    t3, m3, dbg3 = ocr_with_tesseract(doc_img)
-                    if m3.get("word_count", 0) > 0:
-                        text, metrics, debug_img = t3, m3, dbg3
+                text, metrics, _ = ocr_with_tesseract(doc_img)
         else:
-            text, metrics, debug_img = ocr_with_tesseract(doc_img)
+            text, metrics, _ = ocr_with_tesseract(doc_img)
 
         if self.debug:
-            print(f"[doc] engine={metrics.get('engine')} words={metrics.get('word_count', 0)} avg_conf={metrics.get('avg_conf', 0.0):.1f}")
-            print(f"[doc] sample words: {metrics.get('sample_words', [])}")
+            print(
+                f"[doc] engine={metrics.get('engine')} "
+                f"words={metrics.get('word_count', 0)} "
+                f"avg_conf={metrics.get('avg_conf', 0.0):.1f}"
+            )
 
         # if self.debug:
         #     cv2.imwrite("debug_doc_warp.jpg", doc_img)
         #     cv2.imwrite("debug_doc_ocr_input.jpg", debug_img)
 
-        # 6) Quality gate
-        if metrics.get("word_count", 0) < self.min_words or metrics.get("avg_conf", 0.0) < self.min_avg_conf:
+        # 10) Quality gate
+        if metrics.get("word_count", 0) < self.min_words:
             if self.debug:
                 print("[doc] no text heuristic triggered")
-            return None
 
-        text = (text or "").strip()
-        if not text:
+            # FULL document reset
+            self._locked_quad = None
+            self._doc_present_count = 0
+            self._doc_consumed = False
+            self._final_emitted = False
+            self._llm_submitted = False
+            self._last_text = None
+            self._doc_hash = None
+
+            # Clear UI
+            write_doc_status("Did not find clear text, retrying... ")
             return None
+        
+        # If document already fully processed, do nothing until it disappears
+        if self._doc_consumed:
+            print("doc processed")
+            return None
+        
+        # Indicate that doc is being processed
+        if not self._llm_submitted:
+            write_doc_status("Reading document…")
+            print("Reading document…")
 
         # 7) Sanitize OCR and skip repeats
         clean_text = _sanitize_ocr_text(text)
         if not clean_text:
+            # FULL document reset
+            self._locked_quad = None
+            self._doc_present_count = 0
+            self._doc_consumed = False
+            self._final_emitted = False
+            self._llm_submitted = False
+            self._last_text = None
+            self._doc_hash = None
+
+            # Clear UI
+            write_doc_status("Did not find clear text, retrying... ")
             return None
 
-        # STABLE doc hash (canonical) to prevent jitter from being “new text”
-        canon = canonicalize_text_for_hash(clean_text)
-        doc_hash = _text_hash(canon)
-
-        # If canonical doc content hasn't changed, do nothing
-        if doc_hash == self._doc_hash:
-            return None
-
-        # New doc content detected
         self._last_text = clean_text
-        self._doc_hash = doc_hash
-        self._final_emitted = False
-        self._last_emitted_doc_hash = None  # allow emission for new doc
-
-        # Show "Reading…" only once per NEW doc hash, and only if QA isn't already shown
-        # (QA will always correspond to this same doc_hash; we only enter here on changes)
-        if self._overlay_doc_hash != doc_hash or self._overlay_mode != "reading":
-            try:
-                write_doc_status("Reading document…")
-                print("Reading document…")
-            except Exception:
-                pass
-            self._overlay_doc_hash = doc_hash
-            self._overlay_mode = "reading"
-
 
         # 8) Start async LLM extraction (non-blocking)
-        if self.llm_enabled:
-            try:
-                self._submit_llm_if_needed(clean_text, doc_hash=doc_hash)
-            except Exception as e:
-                print(f"[doc] LLM submit failed: {e}")
-            return None
+        if self.llm_enabled and not self._llm_submitted:
+            self._llm_submitted = True
+            self._llm_future = self._executor.submit(llm_extract_from_text, clean_text)
 
-        # LLM disabled: emit immediately
-        local_questions = [ln.strip() for ln in clean_text.splitlines() if ln.strip().endswith("?")]
-        return {
-            "text": clean_text,
-            "questions": local_questions,
-            "structured_events": [],
-            "qa": [],
-            "scheduled_events": [],
-            "llm_pending": False
-        }
+        return None

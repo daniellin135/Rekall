@@ -64,11 +64,13 @@ app = Flask(__name__)
 # -----------------------
 _DOC_PROC_LOCK = threading.Lock()
 _DOC_PROC = DocumentProcessor(
-    ocr_interval_secs=0.0,        # server: process each request
-    doc_stable_frames=1,          # single image request
-    paddle_max_side=640,          # tune for speed/quality
-    llm_min_interval_secs=0.0,    # allow each request
+    ocr_interval_secs=0.8,
+    doc_stable_frames=2,     # IMPORTANT for worker mode
+    llm_min_interval_secs=6.0,
     llm_enabled=True,
+    paddle_max_side=512,
+    min_doc_area_ratio=0.05, 
+    epsilon_frac=0.05,
 )
 
 # Logging
@@ -315,39 +317,41 @@ def doc_process():
         "llm_pending": bool
       }
     """
+    # face present -> reset doc pipeline
+    face_present = request.form.get("face_present") == "1"
+    if face_present:
+        with _DOC_PROC_LOCK:
+            _DOC_PROC.on_face_present()
+
+        return jsonify({
+            "text": "",
+            "questions": [],
+            "structured_events": [],
+            "qa": [],
+            "scheduled_events": [],
+            "llm_pending": False,
+        }), 200
+    
+
     img = decode_image_from_request()
     if img is None:
-        return jsonify({"error": "missing multipart field 'image'"}), 400
+        return jsonify({"error": "missing image"}), 400
 
-    # isolate state per request
+    # NO reset
     with _DOC_PROC_LOCK:
-        _DOC_PROC.reset()
-
         out = _DOC_PROC.process_document_pipeline(img)
 
-        # No doc or no text
-        if out is None:
-            return jsonify({
-                "text": "",
-                "questions": [],
-                "structured_events": [],
-                "qa": [],
-                "scheduled_events": [],
-                "llm_pending": False,
-            }), 200
+    if out is None:
+        return jsonify({
+            "text": "",
+            "questions": [],
+            "structured_events": [],
+            "qa": [],
+            "scheduled_events": [],
+            "llm_pending": True,
+        }), 200
 
-        # Poll until LLM ready (bounded)
-        if out.get("llm_pending", False):
-            t0 = time.time()
-            while (time.time() - t0) < 10.0:
-                time.sleep(0.08)
-                out2 = _DOC_PROC.process_document_pipeline(img)
-                if out2 is not None:
-                    out = out2
-                if not out.get("llm_pending", False):
-                    break
-
-        return jsonify(out), 200
+    return jsonify(out), 200
 
 
 if __name__ == "__main__":
