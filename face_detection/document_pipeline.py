@@ -63,6 +63,7 @@ except Exception:
 
 _PADDLE_OCR = None
 _PADDLE_FAILED = False
+_PADDLE_LOCK = threading.Lock()
 
 
 # ============================================================
@@ -245,7 +246,8 @@ def ocr_with_paddle(img_bgr: np.ndarray, max_side: int) -> Tuple[str, Dict[str, 
     img_rgb = cv2.cvtColor(img_in, cv2.COLOR_BGR2RGB)
     img_rgb = np.ascontiguousarray(img_rgb, dtype=np.uint8)
 
-    result = ocr.ocr(img_rgb)  # no cls kwarg
+    with _PADDLE_LOCK:
+        result = ocr.ocr(img_rgb)  # no cls kwarg
     pairs = _flatten_paddle_result(result)
 
     if not pairs and os.getenv("DOC_DUMP_PADDLE", "0") == "1":
