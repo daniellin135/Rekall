@@ -20,7 +20,7 @@ from __future__ import annotations
 from face_detection.camera import get_camera_stream
 from face_detection.detection import FaceDetector
 from face_detection.cloud_client import CloudRecognizer
-from face_detection.utils import crop_with_padding, send_enroll_prompt, clear_enroll_prompt, resize_max_edge, write_qa_to_text_file
+from face_detection.utils import crop_with_padding, send_enroll_prompt, clear_enroll_prompt, resize_max_edge, write_qa_to_text_file, write_doc_status
 from context_memory_engine.start_session import start_session
 
 import cv2
@@ -345,7 +345,17 @@ def doc_worker(stop_evt, in_q: queue.Queue, out_q: queue.Queue):
             files = {"image": ("doc.jpg", jpg, "image/jpeg")}
             r = requests.post(DOC_SERVER_URL, files=files, headers=AUTH_HEADERS, timeout=DOC_TIMEOUT_S)
             r.raise_for_status()
-            out_q.put((req_id, r.json()))
+
+            # Parse JSON
+            payload = r.json()
+
+            # Print / write whatever the server put in "file"
+            file_field = payload.get("file", None)
+            if file_field is not None:
+                print("[doc][file]", file_field)
+                write_doc_status(file_field)
+
+            out_q.put((req_id, payload))
         except Exception as e:
             out_q.put((req_id, {"error": f"doc_request_failed: {str(e)}"}))
 
@@ -645,16 +655,34 @@ def run_face_loop():
             if faces:
                 if no_face_since is not None:
                     # _doc_proc.on_face_present() // LOCAL VERSION
+
                     data = {"face_present": "1"}
                     try:
-                        requests.post(
+                        r = requests.post(
                             DOC_SERVER_URL,
                             data=data,
                             headers=AUTH_HEADERS,
                             timeout=DOC_TIMEOUT_S
                         )
+
+                        # If server returned an error code, raise
+                        r.raise_for_status()
+
+                        # Parse JSON
+                        payload = r.json()
+
+                        # Print / write whatever the server put in "file"
+                        file_field = payload.get("file", None)
+                        if file_field is not None:
+                            print("[doc][file]", file_field)
+                            write_doc_status(file_field)
+
                     except requests.exceptions.RequestException as e:
                         print(f"[doc] server unavailable: {e}")
+                    except ValueError as e:
+                        # JSON parse failed
+                        print(f"[doc] server returned non-JSON: {e} body={r.text[:300]}")
+
                 
                 no_face_since = None
                 no_face_count = 0
