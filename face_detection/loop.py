@@ -391,6 +391,22 @@ def doc_worker(stop_evt, in_q: queue.Queue, out_q: queue.Queue):
 #         try:
 #             res = _doc_proc.process_document_pipeline(frame)
 
+#             file_field = None
+
+#             if res is not None:
+#                 file_field = res.get("file", None)
+#             # if file_field is not None:
+#             #     print("[doc][file]", file_field)
+#             #     write_doc_status(file_field)
+
+#             # Only write strings to the overlay
+#             if isinstance(file_field, str) and file_field.strip():
+#                 print("[doc][file]", file_field)
+#                 write_doc_status(file_field)
+#             elif file_field is not None and not isinstance(file_field, str):
+#                 # debug: you can see when you're accidentally sending a list/dict
+#                 print("[doc][file] (non-string ignored)", type(file_field), file_field)
+
 #             # ALWAYS ACK so the main loop can clear pending_doc
 #             out_q.put((req_id, res))
 
@@ -645,6 +661,7 @@ def run_face_loop():
                         print(txt[:800])
                     print("Events:", json.dumps(res.get("structured_events", []), indent=2))
                     print("QA:", json.dumps(res.get("qa", []), indent=2))
+                    write_doc_status(res.get("file", None))
 
                 # qa = res.get("qa", []) or []
                 # if qa and not enroll_prompt_sent:

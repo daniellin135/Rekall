@@ -985,6 +985,8 @@ class DocumentProcessor:
             return False
 
         return True
+    
+    from typing import Any, Dict, List, Optional
 
     def process_document_pipeline(self, frame: np.ndarray) -> Optional[Dict[str, Any]]:
         # ------------------------------------------------------------
@@ -1053,18 +1055,32 @@ class DocumentProcessor:
             #         self._overlay_mode = "idle"
             # except Exception as e:
             #     print(f"[doc] overlay write failed: {e}")
-            self._pending_file_msg = None
-            print(qa)
+
+            file_text = qa_to_file_text(qa, max_qa=5, empty_message="No questions found.")
+            self._pending_file_msg = file_text  # string now
 
             return {
                 "text": self._last_text,
                 "questions": [ln for ln in self._last_text.splitlines() if ln.strip().endswith("?")],
                 "structured_events": llm_ready.get("events", []),
-                "qa": llm_ready.get("qa", []),
+                "qa": qa,
                 "scheduled_events": scheduled_events,
                 "llm_pending": False,
-                "file": qa,
+                "file": file_text,
             }
+
+            # self._pending_file_msg = qa
+            # print("QA is: ....." , qa)
+
+            # return {
+            #     "text": self._last_text,
+            #     "questions": [ln for ln in self._last_text.splitlines() if ln.strip().endswith("?")],
+            #     "structured_events": llm_ready.get("events", []),
+            #     "qa": llm_ready.get("qa", []),
+            #     "scheduled_events": scheduled_events,
+            #     "llm_pending": False,
+            #     "file": qa,
+            # }
 
         # Guards
         if frame is None or frame.size == 0:
@@ -1252,3 +1268,49 @@ class DocumentProcessor:
             }
 
         return None
+    
+def qa_to_file_text(
+        qa: List[Dict[str, Any]],
+        max_qa: int = 5,
+        empty_message: Optional[str] = "No questions found.",
+    ) -> Optional[str]:
+        """
+        Returns overlay text in the same format as write_qa_to_text_file():
+        Q1: ...
+        A1: ...
+        (blank line)
+        Q2: ...
+        A2: ...
+        """
+        if not qa:
+            if empty_message is None:
+                return None
+            return empty_message.strip()
+
+        lines: List[str] = []
+        n = 0
+
+        for item in qa:
+            if n >= max_qa:
+                break
+
+            q = (item.get("question") or "").strip()
+            a = (item.get("answer") or "").strip()
+            if not (q or a):
+                continue
+
+            q = " ".join(q.split())
+            a = " ".join(a.split())
+
+            n += 1
+            if q:
+                lines.append(f"Q{n}: {q}")
+            if a:
+                lines.append(f"A{n}: {a}")
+            lines.append("")
+
+        out = "\n".join(lines).strip()
+        if not out:
+            out = (empty_message or "").strip()
+
+        return out if out else None
