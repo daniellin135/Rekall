@@ -102,3 +102,13 @@ def clear_context_to_overlay():
     global _last
     _last = None
     _atomic_write_text(_text_path(), "")
+
+def status_to_overlay(status):
+    text = (status or "").strip()
+
+    global _last
+    if _last == text:
+        return
+    _last = text
+
+    _atomic_write_text(_text_path(), text)

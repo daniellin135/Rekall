@@ -11,7 +11,7 @@ import numpy as np
 import requests
 import sounddevice as sd
 
-from context_memory_engine.overlay import context_to_overlay, clear_context_to_overlay
+from context_memory_engine.overlay import context_to_overlay, clear_context_to_overlay, status_to_overlay
 from context_memory_engine.vad import VADSegmenter
 from context_memory_engine.stt_backend import init_stt_backend
 from context_memory_engine.constants import (
@@ -28,7 +28,7 @@ HEADERS = {"X-API-Key": API_KEY} if API_KEY else {}
 RATE, CHANS, REC_SEC = 48000, 1, 6
 
 
-def _record_chunk(duration_s: float = REC_SEC) -> np.ndarray:
+def _record_chunk(duration_s: float = REC_SEC):
     frames = sd.rec(
         int(duration_s * RATE),
         samplerate=RATE,
@@ -40,7 +40,7 @@ def _record_chunk(duration_s: float = REC_SEC) -> np.ndarray:
     return frames.copy()
 
 
-def _get_context(face_id: int) -> dict:
+def _get_context(face_id):
     resp = requests.post(
         f"{API_BASE}/context",
         json={"face_id": face_id},
@@ -51,7 +51,7 @@ def _get_context(face_id: int) -> dict:
     return resp.json()
 
 
-def _add_session(face_id: int, text: str) -> dict:
+def _add_session(face_id, text):
     resp = requests.post(
         f"{API_BASE}/add_session",
         json={"face_id": face_id, "text": text},
@@ -62,7 +62,7 @@ def _add_session(face_id: int, text: str) -> dict:
     return resp.json()
 
 
-def start_session(face_id: int, stop_event) -> None:
+def start_session(face_id, stop_event):
     """
     Records audio chunks until stop_event is set, runs VAD, transcribes all speech,
     and posts the transcript to the Context-Engine.
@@ -80,7 +80,19 @@ def start_session(face_id: int, stop_event) -> None:
     )
 
     # Show current context immediately
-    context_to_overlay(_get_context(face_id))
+    ctx = _get_context(face_id)
+
+    has_any_context = bool(
+        (ctx.get("summary") or "").strip()
+        or (ctx.get("notes2") or "").strip()
+        or (ctx.get("tasks") or [])
+        or (ctx.get("events") or [])
+    )
+
+    if has_any_context:
+        context_to_overlay(ctx)
+    else:
+        status_to_overlay("Recording...")
 
     collected: list[np.ndarray] = []
     try:
