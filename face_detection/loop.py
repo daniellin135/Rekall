@@ -493,6 +493,7 @@ def run_face_loop():
     enroll_prompt_sent = False
     consecutive_unknown = 0
     pending_unknown = False
+    overlay_owner = "none"   # "none" | "doc" | "enroll"
 
     recent_crops = deque(maxlen=12)
 
@@ -506,6 +507,8 @@ def run_face_loop():
 
     # clear file
     clear_enroll_prompt()
+    if overlay_owner == "enroll":
+        overlay_owner = "none"
 
     # -----------------------
     # DOC CLOUD plumbing
@@ -523,6 +526,7 @@ def run_face_loop():
     doc_req_counter = 0
 
     def reset_face_session():
+        nonlocal overlay_owner
         nonlocal current_session_id, pending_cloud, last_dist, last_conf
         nonlocal enroll_prompt_sent, consecutive_unknown, pending_unknown, last_auto_view_t
         nonlocal active_session, stop_event, last_session_user
@@ -537,6 +541,8 @@ def run_face_loop():
 
         if enroll_prompt_sent:
             clear_enroll_prompt()
+            if overlay_owner == "enroll":
+                overlay_owner = "none"
         enroll_prompt_sent = False
         consecutive_unknown = 0
         pending_unknown = False
@@ -597,6 +603,8 @@ def run_face_loop():
                     if enroll_prompt_sent:
                         clear_enroll_prompt()
                         enroll_prompt_sent = False
+                        if overlay_owner == "enroll":
+                            overlay_owner = "none"
 
                     # Start/replace local mic session when stable user changes
                     if stable_id != last_session_user:
@@ -629,6 +637,7 @@ def run_face_loop():
                         if not enroll_prompt_sent:
                             send_enroll_prompt()
                             enroll_prompt_sent = True
+                            overlay_owner = "enroll"
 
                     # If user becomes unknown, stop session
                     if last_session_user is not None:
@@ -662,16 +671,23 @@ def run_face_loop():
                     print("Events:", json.dumps(res.get("structured_events", []), indent=2))
                     print("QA:", json.dumps(res.get("qa", []), indent=2))
                     write_doc_status(res.get("file", None))
+                    overlay_owner = "doc"
 
                 # qa = res.get("qa", []) or []
                 # if qa and not enroll_prompt_sent:
                 #     clear_enroll_prompt() # to clear file
+                    # if overlay_owner == "enroll":
+                    #     overlay_owner = "none"
                 #     write_qa_to_text_file(qa, max_qa=5)
 
             # --- Main per-frame logic ---
             if faces:
                 if no_face_since is not None:
                     # _doc_proc.on_face_present() // LOCAL VERSION
+                    if overlay_owner == "doc":
+                        write_doc_status(" ")
+                        # print("clearinggggggg")
+                        overlay_owner = "none"
 
                     data = {"face_present": "1"}
                     try:
@@ -689,10 +705,11 @@ def run_face_loop():
                         payload = r.json()
 
                         # Print / write whatever the server put in "file"
-                        file_field = payload.get("file", None)
-                        if file_field is not None:
-                            print("[doc][file]", file_field)
-                            write_doc_status(file_field)
+                        # file_field = payload.get("file", None)
+                        # if file_field is not None:
+                        #     print("[doc][file]", file_field)
+                        #     write_doc_status(file_field)
+                        #     overlay_owner = "doc"
 
                     except requests.exceptions.RequestException as e:
                         print(f"[doc] server unavailable: {e}")
@@ -724,6 +741,8 @@ def run_face_loop():
                     pending_unknown = False
                     if enroll_prompt_sent:
                         clear_enroll_prompt()
+                        if overlay_owner == "enroll":
+                            overlay_owner = "none"
                     enroll_prompt_sent = False
                     flush_queue(in_q)
                     flush_queue(out_q)
@@ -793,6 +812,8 @@ def run_face_loop():
                 if enroll_prompt_sent:
                     clear_enroll_prompt()
                     enroll_prompt_sent = False
+                    if overlay_owner == "enroll":
+                        overlay_owner = "none"
 
                 if no_face_since is None:
                     no_face_since = time.time()
@@ -842,6 +863,8 @@ def run_face_loop():
                     if enroll_prompt_sent:
                         clear_enroll_prompt()
                         enroll_prompt_sent = False
+                        if overlay_owner == "enroll":
+                            overlay_owner = "none"
                     consecutive_unknown = 0
                     pending_unknown = False
 

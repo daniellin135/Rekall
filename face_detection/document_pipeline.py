@@ -41,6 +41,7 @@ import hashlib
 import threading
 from typing import Any, Dict, List, Optional, Tuple
 from concurrent.futures import ThreadPoolExecutor, Future
+import random
 
 import cv2
 import numpy as np
@@ -562,6 +563,85 @@ def _sanitize_ocr_text(text: str) -> str:
     return out
 
 
+_RETRYABLE_STATUS = {408, 429, 500, 502, 503, 504}
+
+# Global cooldown (simple circuit breaker) so you don't spam Gemini when it's throttling
+_GEMINI_COOLDOWN_UNTIL = 0.0
+_GEMINI_COOLDOWN_LOCK = threading.Lock()
+
+def _set_gemini_cooldown(seconds: float) -> None:
+    global _GEMINI_COOLDOWN_UNTIL
+    until = time.time() + max(0.0, seconds)
+    with _GEMINI_COOLDOWN_LOCK:
+        _GEMINI_COOLDOWN_UNTIL = max(_GEMINI_COOLDOWN_UNTIL, until)
+
+def _gemini_in_cooldown() -> float:
+    with _GEMINI_COOLDOWN_LOCK:
+        return max(0.0, _GEMINI_COOLDOWN_UNTIL - time.time())
+
+def _parse_retry_after(headers: dict) -> float:
+    ra = (headers or {}).get("Retry-After")
+    if not ra:
+        return 0.0
+    try:
+        return float(ra)
+    except Exception:
+        return 0.0
+
+def _post_with_retry(url: str, headers: dict, body: dict, timeout: float = 25.0) -> "requests.Response":
+    """
+    Truncated exponential backoff + jitter.
+    Retries 429 and 5xx. Uses Retry-After if present.
+    """
+    if requests is None:
+        raise RuntimeError("requests not installed. pip install requests")
+
+    # If we recently got throttled, respect cooldown
+    cd = _gemini_in_cooldown()
+    if cd > 0:
+        # Sleep a little, but don't stall forever (we keep it bounded)
+        time.sleep(min(cd, 5.0))
+
+    max_attempts = int(os.getenv("GEMINI_MAX_RETRIES", "6"))
+    base_delay = float(os.getenv("GEMINI_RETRY_BASE_DELAY", "0.8"))   # seconds
+    max_delay  = float(os.getenv("GEMINI_RETRY_MAX_DELAY", "12.0"))  # seconds
+
+    last_exc = None
+
+    for attempt in range(max_attempts):
+        try:
+            r = requests.post(url, headers=headers, json=body, timeout=timeout)
+
+            if r.status_code < 400:
+                return r
+
+            if r.status_code not in _RETRYABLE_STATUS:
+                # Non-retryable (auth errors, bad request, etc.)
+                return r
+
+            # Retryable: respect Retry-After; otherwise exponential backoff + jitter
+            ra = _parse_retry_after(r.headers)
+            if r.status_code == 429:
+                # Set a cooldown to avoid immediate re-hit
+                _set_gemini_cooldown(max(ra, 3.0))
+
+            delay = ra if ra > 0 else min(max_delay, base_delay * (2 ** attempt))
+            jitter = random.uniform(0.0, 0.30 * delay)
+            time.sleep(delay + jitter)
+            continue
+
+        except Exception as e:
+            last_exc = e
+            # Network error: also backoff
+            delay = min(max_delay, base_delay * (2 ** attempt))
+            jitter = random.uniform(0.0, 0.30 * delay)
+            time.sleep(delay + jitter)
+
+    if last_exc is not None:
+        raise last_exc
+    raise RuntimeError("Request failed after retries.")
+
+
 def llm_extract_from_text(text: str) -> Dict[str, Any]:
     """
     Cloud LLM call. KEEP CHEAP: send only OCR text (small).
@@ -650,9 +730,20 @@ OCR TEXT:
         headers = {"x-goog-api-key": api_key, "Content-Type": "application/json"}
         body = {"contents": [{"parts": [{"text": prompt}]}]}
 
-        r = requests.post(url, headers=headers, json=body, timeout=25)
+        # r = requests.post(url, headers=headers, json=body, timeout=25)
+        # if r.status_code >= 400:
+        #     raise RuntimeError(f"Gemini error {r.status_code}: {r.text[:800]}")
+        # data = r.json()
+
+        r = _post_with_retry(url, headers=headers, body=body, timeout=25)
+
         if r.status_code >= 400:
+            # Still failed after retries (or non-retryable)
+            # If it's 429, keep cooldown longer so next doc doesn't insta-fail.
+            if r.status_code == 429:
+                _set_gemini_cooldown(8.0)
             raise RuntimeError(f"Gemini error {r.status_code}: {r.text[:800]}")
+
         data = r.json()
 
         txt = ""
@@ -942,7 +1033,16 @@ class DocumentProcessor:
             return res
 
         except Exception as e:
+            msg = str(e)
             print(f"[doc] LLM extraction failed: {e}")
+
+            if "Gemini error 429" in msg or "RESOURCE_EXHAUSTED" in msg:
+                # transient: don't mark as final failure, allow resubmit
+                self._llm_failed = False
+                self._llm_submitted = False
+                self._llm_input_hash = None
+                return None
+
             self._llm_failed = True
             return None
         finally:

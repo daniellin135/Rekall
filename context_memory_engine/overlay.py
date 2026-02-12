@@ -72,6 +72,7 @@ def context_to_overlay(ctx: dict) -> None:
     if _last == text:
         return
     _last = text
+    text = f"Recording ... \n ======================================== \n\n {text}"
 
     _atomic_write_text(_text_path(), text)
 
