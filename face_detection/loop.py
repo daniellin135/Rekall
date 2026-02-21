@@ -364,7 +364,7 @@ def doc_worker(stop_evt, in_q: queue.Queue, out_q: queue.Queue):
 
 # _doc_proc = DocumentProcessor(
 #     ocr_interval_secs=0.8,
-#     doc_stable_frames=2,     # IMPORTANT for worker mode
+#     doc_stable_frames=1,     # IMPORTANT for worker mode
 #     llm_min_interval_secs=6.0,
 #     llm_enabled=True,
 #     paddle_max_side=512,
@@ -398,6 +398,8 @@ def doc_worker(stop_evt, in_q: queue.Queue, out_q: queue.Queue):
 #             # if file_field is not None:
 #             #     print("[doc][file]", file_field)
 #             #     write_doc_status(file_field)
+#             error = res.get("error", None)
+#             print(error)
 
 #             # Only write strings to the overlay
 #             if isinstance(file_field, str) and file_field.strip():
@@ -406,6 +408,8 @@ def doc_worker(stop_evt, in_q: queue.Queue, out_q: queue.Queue):
 #             elif file_field is not None and not isinstance(file_field, str):
 #                 # debug: you can see when you're accidentally sending a list/dict
 #                 print("[doc][file] (non-string ignored)", type(file_field), file_field)
+#             elif error is not None:
+#                 print(error)
 
 #             # ALWAYS ACK so the main loop can clear pending_doc
 #             out_q.put((req_id, res))
@@ -663,6 +667,7 @@ def run_face_loop():
 
                 if isinstance(res, dict) and res.get("error"):
                     print("[doc] error:", res["error"])
+                    write_doc_status(res["error"])
                 else:
                     print("\n[doc-cloud] structured output")
                     txt = res.get("text", "")
@@ -689,33 +694,33 @@ def run_face_loop():
                         # print("clearinggggggg")
                         overlay_owner = "none"
 
-                    data = {"face_present": "1"}
-                    try:
-                        r = requests.post(
-                            DOC_SERVER_URL,
-                            data=data,
-                            headers=AUTH_HEADERS,
-                            timeout=DOC_TIMEOUT_S
-                        )
+                    # data = {"face_present": "1"}
+                    # try:
+                    #     r = requests.post(
+                    #         DOC_SERVER_URL,
+                    #         data=data,
+                    #         headers=AUTH_HEADERS,
+                    #         timeout=DOC_TIMEOUT_S
+                    #     )
 
-                        # If server returned an error code, raise
-                        r.raise_for_status()
+                    #     # If server returned an error code, raise
+                    #     r.raise_for_status()
 
-                        # Parse JSON
-                        payload = r.json()
+                    #     # Parse JSON
+                    #     payload = r.json()
 
-                        # Print / write whatever the server put in "file"
-                        # file_field = payload.get("file", None)
-                        # if file_field is not None:
-                        #     print("[doc][file]", file_field)
-                        #     write_doc_status(file_field)
-                        #     overlay_owner = "doc"
+                    #     # Print / write whatever the server put in "file"
+                    #     # file_field = payload.get("file", None)
+                    #     # if file_field is not None:
+                    #     #     print("[doc][file]", file_field)
+                    #     #     write_doc_status(file_field)
+                    #     #     overlay_owner = "doc"
 
-                    except requests.exceptions.RequestException as e:
-                        print(f"[doc] server unavailable: {e}")
-                    except ValueError as e:
-                        # JSON parse failed
-                        print(f"[doc] server returned non-JSON: {e} body={r.text[:300]}")
+                    # except requests.exceptions.RequestException as e:
+                    #     print(f"[doc] server unavailable: {e}")
+                    # except ValueError as e:
+                    #     # JSON parse failed
+                    #     print(f"[doc] server returned non-JSON: {e} body={r.text[:300]}")
 
                 
                 no_face_since = None
@@ -822,25 +827,26 @@ def run_face_loop():
                 # -----------------------
                 # DOC CLOUD send (rate-limited, non-blocking)
                 # -----------------------
-                now2 = time.time()
-                can_send_doc = (
-                    (now2 - no_face_since) >= DOC_MIN_NO_FACE_S
-                    and (now2 - last_doc_send_t) >= DOC_SEND_INTERVAL_S
-                    and (not pending_doc)
-                )
+                pass 
+                # now2 = time.time()
+                # can_send_doc = (
+                #     (now2 - no_face_since) >= DOC_MIN_NO_FACE_S
+                #     and (now2 - last_doc_send_t) >= DOC_SEND_INTERVAL_S
+                #     and (not pending_doc)
+                # )
 
-                if can_send_doc:
-                    doc_req_counter += 1
-                    pending_doc_id = f"doc_{doc_req_counter}"
-                    flush_queue(doc_in_q)
-                    try:
-                        # send a copy to avoid reuse/mutation issues
-                        doc_in_q.put_nowait((pending_doc_id, frame.copy()))
-                        pending_doc = True
-                        last_doc_send_t = now2
-                    except queue.Full:
-                        pending_doc = False
-                        pending_doc_id = None
+                # if can_send_doc:
+                #     doc_req_counter += 1
+                #     pending_doc_id = f"doc_{doc_req_counter}"
+                #     flush_queue(doc_in_q)
+                #     try:
+                #         # send a copy to avoid reuse/mutation issues
+                #         doc_in_q.put_nowait((pending_doc_id, frame.copy()))
+                #         pending_doc = True
+                #         last_doc_send_t = now2
+                #     except queue.Full:
+                #         pending_doc = False
+                #         pending_doc_id = None
 
             # --- UI / key handling ---
             if SHOW_DEBUG_WINDOW:
@@ -853,30 +859,74 @@ def run_face_loop():
             if key == ord('q'):
                 break
 
-            # Press 'y' to enroll unknown
-            if key == ord('y') and pending_unknown and len(recent_crops) > 0:
-                best_crop = recent_crops[-1]
-                new_pid = enroll_on_server(best_crop, person_id=None, session_id=current_session_id)
-                if new_pid:
-                    print(f"[enroll] enrolled as {new_pid}")
+            # Press 'y' to enroll unknown / trigger doc detection
+            if key == ord('y'):
 
-                    if enroll_prompt_sent:
-                        clear_enroll_prompt()
-                        enroll_prompt_sent = False
-                        if overlay_owner == "enroll":
-                            overlay_owner = "none"
-                    consecutive_unknown = 0
-                    pending_unknown = False
+                # Case 1: Enroll unknown face
+                if pending_unknown and len(recent_crops) > 0:
+                    best_crop = recent_crops[-1]
+                    new_pid = enroll_on_server(best_crop, person_id=None, session_id=current_session_id)
+                    print(f"[enroll] face")
+                    if new_pid:
+                        print(f"[enroll] enrolled as {new_pid}")
 
-                    # Immediately start a local mic session for the new user
-                    active_session, stop_event = stop_active_session(active_session, stop_event)
-                    active_session, stop_event = start_new_session_for_pid(new_pid)
-                    last_session_user = new_pid
+                        if enroll_prompt_sent:
+                            clear_enroll_prompt()
+                            enroll_prompt_sent = False
+                            if overlay_owner == "enroll":
+                                overlay_owner = "none"
+                        consecutive_unknown = 0
+                        pending_unknown = False
 
-                    # Make smoother latch quickly
-                    id_smoother.last_id = new_pid
-                    id_smoother.hist.clear()
-                    id_smoother.hist.append(new_pid)
+                        # Immediately start a local mic session for the new user
+                        active_session, stop_event = stop_active_session(active_session, stop_event)
+                        active_session, stop_event = start_new_session_for_pid(new_pid)
+                        last_session_user = new_pid
+
+                        # Make smoother latch quickly
+                        id_smoother.last_id = new_pid
+                        id_smoother.hist.clear()
+                        id_smoother.hist.append(new_pid)
+
+                # Case 2: Manual document capture (NO FACE present)
+                elif not faces:
+
+                    print("[doc] manual capture triggered")
+
+                    sharpest = None
+                    best_score = 0.0
+
+                    for _ in range(3):
+                        ret2, f2 = stream.read()
+                        if not ret2:
+                            continue
+
+                        gray = cv2.cvtColor(f2, cv2.COLOR_BGR2GRAY)
+                        score = cv2.Laplacian(gray, cv2.CV_64F).var()
+
+                        if score > best_score:
+                            best_score = score
+                            sharpest = f2.copy()
+
+                        time.sleep(0.08)
+
+                    if sharpest is not None and not pending_doc:
+                        write_doc_status("Processing document...")
+                        overlay_owner = "doc"
+                        print("[doc] processing synchronously...")
+
+                        doc_req_counter += 1
+                        pending_doc_id = f"doc_{doc_req_counter}"
+
+                        flush_queue(doc_in_q)
+
+                        try:
+                            doc_in_q.put_nowait((pending_doc_id, sharpest))
+                            pending_doc = True
+                            print("[doc] queued to cloud worker")
+                        except queue.Full:
+                            pending_doc = False
+                            pending_doc_id = None
 
     finally:
         cloud_stop.set()

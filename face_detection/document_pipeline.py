@@ -1089,6 +1089,84 @@ class DocumentProcessor:
     from typing import Any, Dict, List, Optional
 
     def process_document_pipeline(self, frame: np.ndarray) -> Optional[Dict[str, Any]]:
+        """
+        Used for manual capture mode.
+        Runs OCR + LLM synchronously and returns full result.
+        """
+
+        quad = find_document_quad(
+            frame,
+            min_area_ratio=self.min_doc_area_ratio,
+            epsilon_frac=self.epsilon_frac
+        )
+
+        if quad is None:
+            print("errir no doc")
+            return {
+                "error": "No document detected."
+            }
+
+        doc_img = four_point_warp(frame, quad)
+
+        # TODO: add paper check?
+
+        if self.engine == "paddle":
+            text, metrics, _ = ocr_with_paddle(doc_img, max_side=self.paddle_max_side)
+            if metrics.get("engine") == "paddle_unavailable":
+                text, metrics, _ = ocr_with_tesseract(doc_img)
+        else:
+            text, metrics, _ = ocr_with_tesseract(doc_img)
+
+        if self.debug:
+            print(
+                f"[doc] engine={metrics.get('engine')} "
+                f"words={metrics.get('word_count', 0)} "
+                f"avg_conf={metrics.get('avg_conf', 0.0):.1f}"
+            )
+
+        if metrics.get("word_count", 0) < self.min_words:
+            print("no words")
+            return {
+                "error": "Text not clear enough."
+            }
+
+        clean_text = _sanitize_ocr_text(text)
+        if not clean_text:
+            print("unreadble")
+            return {
+                "error": "No readable text found."
+            }
+
+        # Synchronous LLM call
+        print("trying llm")
+        try:
+            llm_result = llm_extract_from_text(clean_text)
+            print (llm_result)
+        except Exception as e:
+            print("lllm fail")
+            return {
+                "error": f"LLM failed: {str(e)}"
+            }
+
+        scheduled_events = []
+        if self.auto_schedule and llm_result.get("events"):
+            scheduled_events = _CAL_SCHED.schedule(llm_result.get("events", []))
+
+        qa = llm_result.get("qa", []) or []
+        file_text = qa_to_file_text(qa, max_qa=5, empty_message="No questions found.")
+
+        return {
+            "text": clean_text,
+            "questions": [ln for ln in clean_text.splitlines() if ln.strip().endswith("?")],
+            "structured_events": llm_result.get("events", []),
+            "qa": qa,
+            "scheduled_events": scheduled_events,
+            "llm_pending": False,
+            "file": file_text,
+        }
+
+
+    def process_document_pipeline_old(self, frame: np.ndarray) -> Optional[Dict[str, Any]]:
         # ------------------------------------------------------------
         # 1) Poll async LLM result FIRST (non-blocking)
         # ------------------------------------------------------------
