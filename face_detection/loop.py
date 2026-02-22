@@ -678,13 +678,6 @@ def run_face_loop():
                     write_doc_status(res.get("file", None))
                     overlay_owner = "doc"
 
-                # qa = res.get("qa", []) or []
-                # if qa and not enroll_prompt_sent:
-                #     clear_enroll_prompt() # to clear file
-                    # if overlay_owner == "enroll":
-                    #     overlay_owner = "none"
-                #     write_qa_to_text_file(qa, max_qa=5)
-
             # --- Main per-frame logic ---
             if faces:
                 if no_face_since is not None:
@@ -694,35 +687,6 @@ def run_face_loop():
                         # print("clearinggggggg")
                         overlay_owner = "none"
 
-                    # data = {"face_present": "1"}
-                    # try:
-                    #     r = requests.post(
-                    #         DOC_SERVER_URL,
-                    #         data=data,
-                    #         headers=AUTH_HEADERS,
-                    #         timeout=DOC_TIMEOUT_S
-                    #     )
-
-                    #     # If server returned an error code, raise
-                    #     r.raise_for_status()
-
-                    #     # Parse JSON
-                    #     payload = r.json()
-
-                    #     # Print / write whatever the server put in "file"
-                    #     # file_field = payload.get("file", None)
-                    #     # if file_field is not None:
-                    #     #     print("[doc][file]", file_field)
-                    #     #     write_doc_status(file_field)
-                    #     #     overlay_owner = "doc"
-
-                    # except requests.exceptions.RequestException as e:
-                    #     print(f"[doc] server unavailable: {e}")
-                    # except ValueError as e:
-                    #     # JSON parse failed
-                    #     print(f"[doc] server returned non-JSON: {e} body={r.text[:300]}")
-
-                
                 no_face_since = None
                 no_face_count = 0
 
@@ -757,7 +721,7 @@ def run_face_loop():
                     id_smoother.hist.clear()
 
                 crop = crop_with_padding(frame, [x1, y1, x2, y2], pad=0.25)
-                crop = resize_max_edge(crop, 320)
+                crop = resize_max_edge(crop, 480)
                 if crop.size != 0:
                     recent_crops.append(crop)
 
@@ -828,26 +792,7 @@ def run_face_loop():
                 # DOC CLOUD send (rate-limited, non-blocking)
                 # -----------------------
                 pass 
-                # now2 = time.time()
-                # can_send_doc = (
-                #     (now2 - no_face_since) >= DOC_MIN_NO_FACE_S
-                #     and (now2 - last_doc_send_t) >= DOC_SEND_INTERVAL_S
-                #     and (not pending_doc)
-                # )
-
-                # if can_send_doc:
-                #     doc_req_counter += 1
-                #     pending_doc_id = f"doc_{doc_req_counter}"
-                #     flush_queue(doc_in_q)
-                #     try:
-                #         # send a copy to avoid reuse/mutation issues
-                #         doc_in_q.put_nowait((pending_doc_id, frame.copy()))
-                #         pending_doc = True
-                #         last_doc_send_t = now2
-                #     except queue.Full:
-                #         pending_doc = False
-                #         pending_doc_id = None
-
+                
             # --- UI / key handling ---
             if SHOW_DEBUG_WINDOW:
                 cv2.imshow("Rekall View", frame)
@@ -857,6 +802,7 @@ def run_face_loop():
                 time.sleep(0.005)
 
             if key == ord('q'):
+                clear_enroll_prompt()
                 break
 
             # Press 'y' to enroll unknown / trigger doc detection

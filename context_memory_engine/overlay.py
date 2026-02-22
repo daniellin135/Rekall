@@ -88,7 +88,9 @@ def context_to_overlay(ctx):
         parts.append("\nEvents:")
         parts.extend(event_lines)
 
-    text = "\n".join(parts).strip()
+    text = "Recording...\n -----------------------------\n"
+    if parts:
+        text += "".join(parts).strip()
 
     global _last
     if _last == text:
