@@ -707,10 +707,11 @@ def run_face_loop():
                 t0 = time.perf_counter()
                 last_faces = detector.detect(frame)
                 t1 = time.perf_counter()
-                log_lat(trial_id="frame", session_id=current_session_id or "",
-                        stage="local_face_detect", location="edge",
-                        duration_ms=(t1 - t0) * 1000.0,
-                        meta={"num_faces": len(last_faces)})
+                if len(last_faces) > 0:
+                    log_lat(trial_id="frame", session_id=current_session_id or "",
+                            stage="local_face_detect", location="edge",
+                            duration_ms=(t1 - t0) * 1000.0,
+                            meta={"num_faces": len(last_faces)})
                 last_detect_t = now
 
             faces = last_faces
