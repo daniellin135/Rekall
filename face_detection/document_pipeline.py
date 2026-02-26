@@ -34,6 +34,7 @@ Env vars:
 """
 
 import os
+os.environ["CUDA_VISIBLE_DEVICES"] = ""
 import re
 import json
 import time
@@ -1095,30 +1096,30 @@ class DocumentProcessor:
         Runs OCR + LLM synchronously and returns full result.
         """
 
-        t0 = perf_counter()
-        quad = find_document_quad(
-            frame,
-            min_area_ratio=self.min_doc_area_ratio,
-            epsilon_frac=self.epsilon_frac
-        )
+        # t0 = perf_counter()
+        # quad = find_document_quad(
+        #     frame,
+        #     min_area_ratio=self.min_doc_area_ratio,
+        #     epsilon_frac=self.epsilon_frac
+        # )
 
-        if quad is None:
-            print("errir no doc")
-            return {
-                "error": "No document detected."
-            }
+        # if quad is None:
+        #     print("errir no doc")
+        #     return {
+        #         "error": "No document detected."
+        #     }
 
-        doc_img = four_point_warp(frame, quad)
+        # doc_img = four_point_warp(frame, quad)
         t1 = perf_counter()  # detect+warp
 
         # TODO: add paper check?
 
         if self.engine == "paddle":
-            text, metrics, _ = ocr_with_paddle(doc_img, max_side=self.paddle_max_side)
+            text, metrics, _ = ocr_with_paddle(frame, max_side=self.paddle_max_side)
             if metrics.get("engine") == "paddle_unavailable":
-                text, metrics, _ = ocr_with_tesseract(doc_img)
+                text, metrics, _ = ocr_with_tesseract(frame)
         else:
-            text, metrics, _ = ocr_with_tesseract(doc_img)
+            text, metrics, _ = ocr_with_tesseract(frame)
 
         if self.debug:
             print(
@@ -1169,7 +1170,7 @@ class DocumentProcessor:
             "llm_pending": False,
             "file": file_text,
             "timing_ms": {
-                "detect_warp": (t1-t0)*1000,
+                # "detect_warp": (t1-t0)*1000,
                 "ocr": (t2-t1)*1000,
                 "llm": (t3-t2)*1000,
                 },
