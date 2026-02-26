@@ -61,7 +61,7 @@ def _render_overlay_item(item):
     return s or None
 
 
-def context_to_overlay(ctx):
+def context_to_overlay(ctx, print_recording):
     parts: list[str] = []
 
     if ctx.get("summary"):
@@ -88,7 +88,10 @@ def context_to_overlay(ctx):
         parts.append("\nEvents:")
         parts.extend(event_lines)
 
-    text = "Recording...\n -----------------------------\n"
+    if print_recording:
+        text = "Recording...\n -----------------------------\n"
+    else:
+        text = ""
     if parts:
         text += "".join(parts).strip()
 

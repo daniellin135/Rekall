@@ -21,7 +21,7 @@ from face_detection.camera import get_camera_stream
 from face_detection.detection import FaceDetector
 from face_detection.cloud_client import CloudRecognizer
 from face_detection.utils import crop_with_padding, send_enroll_prompt, clear_enroll_prompt, resize_max_edge, write_qa_to_text_file, write_doc_status
-from context_memory_engine.start_session import start_session
+from context_memory_engine.start_session import start_session, _get_context, context_to_overlay, status_to_overlay
 
 import cv2
 import time
@@ -547,9 +547,37 @@ def start_new_session_for_pid(pid: str, t0_face_present, current_session_id):
     if face_num is None:
         print(f"[session] cannot parse face_id from '{pid}', not starting session.")
         return None, None
+    
+    trial_id = f"session_{face_num}_{int(time.time())}"
+    t0 = time.perf_counter()
+    ctx = _get_context(face_num)
+    t1 = time.perf_counter()
+    log_lat(trial_id, face_num, "get_context_http", "cloud", (t1 - t0) * 1000.0)
+
+    has_any_context = bool(
+        (ctx.get("summary") or "").strip()
+        or (ctx.get("notes2") or "").strip()
+        or (ctx.get("tasks") or [])
+        or (ctx.get("events") or [])
+    )
+
+    t0 = time.perf_counter()
+    if has_any_context:
+        context_to_overlay(ctx, False)
+        stage = "overlay_context_render"
+    else:
+        status_to_overlay("Recording...")
+        stage = "overlay_status_render"
+    t1 = time.perf_counter()
+    log_lat(trial_id, face_num, stage, "edge", (t1 - t0) * 1000.0)
+
+    t_end = time.perf_counter()
+    if t0_face_present is not None:
+        log_lat(current_session_id or trial_id, face_num,
+                "face_present_to_first_overlay", "hybrid",
+                (t_end - t0_face_present) * 1000.0)
 
     stop_event = mp.Event()
-    proc = mp.Process(target=start_session, args=(face_num, stop_event), daemon=True)
     proc = mp.Process(target=start_session, args=(face_num, stop_event, t0_face_present, current_session_id), daemon=True)
     proc.start()
     print(f"[session] started for {pid} (face_id={face_num})")

@@ -109,10 +109,10 @@ def start_session(face_id, stop_event, t0_face_present=None, session_id=None):
     )
 
     # Show current context immediately
-    t0 = time.perf_counter()
+    # t0 = time.perf_counter()
     ctx = _get_context(face_id)
-    t1 = time.perf_counter()
-    _log_lat(trial_id, face_id, "get_context_http", "cloud", (t1 - t0) * 1000.0)
+    # t1 = time.perf_counter()
+    # _log_lat(trial_id, face_id, "get_context_http", "cloud", (t1 - t0) * 1000.0)
     # ctx = _get_context(face_id)
 
     has_any_context = bool(
@@ -122,21 +122,21 @@ def start_session(face_id, stop_event, t0_face_present=None, session_id=None):
         or (ctx.get("events") or [])
     )
 
-    t0 = time.perf_counter()
+    # t0 = time.perf_counter()
     if has_any_context:
-        context_to_overlay(ctx)
-        stage = "overlay_context_render"
+        context_to_overlay(ctx, True)
+        # stage = "overlay_context_render"
     else:
         status_to_overlay("Recording...")
-        stage = "overlay_status_render"
-    t1 = time.perf_counter()
-    _log_lat(trial_id, face_id, stage, "edge", (t1 - t0) * 1000.0)
+        # stage = "overlay_status_render"
+    # t1 = time.perf_counter()
+    # _log_lat(trial_id, face_id, stage, "edge", (t1 - t0) * 1000.0)
 
-    t_end = time.perf_counter()
-    if t0_face_present is not None:
-        _log_lat(session_id or trial_id, face_id,
-                "face_present_to_first_overlay", "hybrid",
-                (t_end - t0_face_present) * 1000.0)
+    # t_end = time.perf_counter()
+    # if t0_face_present is not None:
+    #     _log_lat(session_id or trial_id, face_id,
+    #             "face_present_to_first_overlay", "hybrid",
+    #             (t_end - t0_face_present) * 1000.0)
 
     # if has_any_context:
     #     context_to_overlay(ctx)
@@ -149,6 +149,7 @@ def start_session(face_id, stop_event, t0_face_present=None, session_id=None):
             chunk = _record_chunk()
             collected.append(chunk.reshape(-1))
             print(f"[record] captured chunk #{len(collected)}")
+        clear_context_to_overlay()
 
         if not collected:
             print("[session] no audio captured.")
@@ -183,7 +184,7 @@ def start_session(face_id, stop_event, t0_face_present=None, session_id=None):
             return
 
         new_ctx = _add_session(face_id, text)
-        clear_context_to_overlay()
+        # clear_context_to_overlay()
         # context_to_overlay(new_ctx)
 
         # Calendar integration (optional)
