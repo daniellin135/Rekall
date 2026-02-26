@@ -462,7 +462,7 @@ def doc_worker(stop_evt, in_q: queue.Queue, out_q: queue.Queue):
 
             out_q.put((req_id, payload))
         except Exception as e:
-            out_q.put((req_id, {"error": f"doc_request_failed: {str(e)}"}))
+            out_q.put((req_id, {"error": f"doc_request_failed"}))
 
 # # DOCUMENT LOCAL TEST
 # from face_detection.document_pipeline import DocumentProcessor
