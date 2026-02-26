@@ -61,14 +61,14 @@ def _add_session(face_id, text):
     resp.raise_for_status()
     return resp.json()
 
-
+stt = init_stt_backend()
 def start_session(face_id, stop_event):
     """
     Records audio chunks until stop_event is set, runs VAD, transcribes all speech,
     and posts the transcript to the Context-Engine.
     Wearer speech filtering has been removed (we keep all detected speech).
     """
-    stt = init_stt_backend()
+    
     print(f"=== Starting session for face_id={face_id} ===")
 
     vad = VADSegmenter(
