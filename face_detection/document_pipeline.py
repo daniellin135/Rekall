@@ -1150,7 +1150,7 @@ class DocumentProcessor:
         except Exception as e:
             print("lllm fail")
             return {
-                "error": f"LLM failed: {str(e)}"
+                "error": "LLM failed"
             }
         t3 = perf_counter()  # LLM
 
