@@ -35,6 +35,9 @@ from typing import Optional, Tuple
 import os
 import json
 
+import csv
+from datetime import datetime
+
 
 # -----------------------
 # Thresholds + smoothing
@@ -71,8 +74,24 @@ DETECT_PERIOD = 1.0 / DETECT_HZ
 # UI
 SHOW_DEBUG_WINDOW = True
 
+# # -----------------------
+# # Threshold dataset collection
+# # -----------------------
+# COLLECT_THRESH = "1"
+# THRESH_CSV_PATH = os.getenv("REKALL_THRESH_CSV", "threshold_trials.csv")
+
+# GT_MODE_ENV = os.getenv("REKALL_GT_MODE", "")          # "known" / "unknown"
+# TRUE_ID_ENV = os.getenv("REKALL_TRUE_ID", "")          # e.g., "user_0"
+# # COLLECT_SECS = float(os.getenv("REKALL_COLLECT_SECS", "0") or 0)
+# COLLECT_SECS = 100
+# WARMUP_SECS = float(os.getenv("REKALL_WARMUP_SECS", "2.0"))
+
+LAT_CSV_PATH = os.getenv("REKALL_LAT_CSV", "latency_log.csv")
+
+
 # Server endpoints
 RECOG_SERVER_BASE = "http://35.209.99.154:8000"
+# RECOG_SERVER_BASE = "http://127.0.0.1:8000"
 
 # Server authentication
 DEVICE_TOKEN = os.environ["REKALL_DEVICE_TOKEN"]
@@ -110,6 +129,66 @@ def flush_queue(q: queue.Queue):
     except queue.Empty:
         pass
 
+# def ensure_csv_header(path: str):
+#     if os.path.exists(path) and os.path.getsize(path) > 0:
+#         return
+#     with open(path, "w", newline="") as f:
+#         w = csv.writer(f)
+#         w.writerow([
+#             "ts_iso",
+#             "session_id",
+#             "ground_truth",   # known/unknown
+#             "true_id",        # only for known
+#             "pred_id",
+#             "distance",
+#             "confidence",
+#             "correct",        # 1/0 (known and correct match)
+#             "face_present",   # 1/0
+#         ])
+
+# def append_trial_row(path: str, row: dict):
+#     with open(path, "a", newline="") as f:
+#         w = csv.writer(f)
+#         w.writerow([
+#             row["ts_iso"],
+#             row["session_id"],
+#             row["ground_truth"],
+#             row["true_id"],
+#             row["pred_id"],
+#             f"{row['distance']:.6f}",
+#             f"{row['confidence']:.6f}",
+#             row["correct"],
+#             row["face_present"],
+#         ])
+
+def ensure_lat_header(path: str):
+    if os.path.exists(path) and os.path.getsize(path) > 0:
+        return
+    with open(path, "w", newline="") as f:
+        w = csv.writer(f)
+        w.writerow([
+            "ts_iso",
+            "trial_id",
+            "session_id",
+            "stage",         # e.g., face_detect, cloud_recognize, overlay_update, doc_total, ...
+            "location",      # edge/cloud/hybrid
+            "duration_ms",
+            "meta_json",
+        ])
+
+def log_lat(trial_id: str, session_id: str, stage: str, location: str, duration_ms: float, meta: dict | None = None):
+    meta = meta or {}
+    with open(LAT_CSV_PATH, "a", newline="") as f:
+        w = csv.writer(f)
+        w.writerow([
+            datetime.utcnow().isoformat(),
+            trial_id,
+            session_id or "",
+            stage,
+            location,
+            f"{duration_ms:.3f}",
+            json.dumps(meta),
+        ])
 
 def encode_jpg(face_bgr, quality=80) -> Optional[bytes]:
     ok, jpg = cv2.imencode(".jpg", face_bgr, [int(cv2.IMWRITE_JPEG_QUALITY), int(quality)])
@@ -306,15 +385,33 @@ def cloud_worker(stop_evt, in_q: queue.Queue, out_q: queue.Queue, cloud: CloudRe
             break
 
         session_id, crop = item
+
+        t0 = time.perf_counter()
         resp = cloud.recognize(crop, session_id=session_id, device_id="pi4")
+        t1 = time.perf_counter()
+
+        # log pure client-side "cloud recognize call duration"
+        log_lat(trial_id=session_id, session_id=session_id,
+                stage="cloud_recognize_http", location="hybrid",
+                duration_ms=(t1 - t0) * 1000.0,
+                meta={})
 
         if resp is None:
             continue
 
+        # if resp:
+        #     meta = {
+        #         "server_align_ms": resp.get("align_ms"),
+        #         "server_embed_ms": resp.get("embed_ms"),
+        #         "server_search_ms": resp.get("search_ms"),
+        #     }
+        #     log_lat(..., stage="cloud_server_breakdown", location="cloud", duration_ms=resp.get("server_total_ms", 0), meta=meta)
+
         pid = resp.get("person_id", "Unknown")
         dist = float(resp.get("distance", 1.0))
         conf = float(resp.get("confidence", 0.0))
-        out_q.put((session_id, pid, dist, conf))
+        tim = resp.get("timing_ms", {})   # <-- add
+        out_q.put((session_id, pid, dist, conf, tim))
 
 
 # -----------------------
@@ -343,7 +440,15 @@ def doc_worker(stop_evt, in_q: queue.Queue, out_q: queue.Queue):
                 continue
 
             files = {"image": ("doc.jpg", jpg, "image/jpeg")}
+
+            t0 = time.perf_counter()
             r = requests.post(DOC_SERVER_URL, files=files, headers=AUTH_HEADERS, timeout=DOC_TIMEOUT_S)
+            t1 = time.perf_counter()
+
+            log_lat(trial_id=req_id, session_id="", stage="doc_http", location="hybrid",
+                    duration_ms=(t1 - t0) * 1000.0,
+                    meta={"status_code": r.status_code})
+
             r.raise_for_status()
 
             # Parse JSON
@@ -434,7 +539,7 @@ def stop_active_session(active_session, stop_event):
     return None, None
 
 
-def start_new_session_for_pid(pid: str):
+def start_new_session_for_pid(pid: str, t0_face_present, current_session_id):
     """
     Start a new start_session() process for this person_id.
     """
@@ -445,6 +550,7 @@ def start_new_session_for_pid(pid: str):
 
     stop_event = mp.Event()
     proc = mp.Process(target=start_session, args=(face_num, stop_event), daemon=True)
+    proc = mp.Process(target=start_session, args=(face_num, stop_event, t0_face_present, current_session_id), daemon=True)
     proc.start()
     print(f"[session] started for {pid} (face_id={face_num})")
     return proc, stop_event
@@ -479,6 +585,9 @@ def run_face_loop():
     no_face_count = 0
     last_detect_t = 0.0
 
+    send_times = {}  # session_id -> perf_counter timestamp when we queued a crop
+    doc_send_times = {}  # req_id -> perf_counter
+
     primary_box = None
     switch_streak = 0
 
@@ -492,6 +601,21 @@ def run_face_loop():
     # Latest recognition numbers
     last_dist = 1.0
     last_conf = 0.0
+
+    # -----------------------
+    # Threshold dataset state
+    # -----------------------
+    # gt_mode = GT_MODE_ENV if GT_MODE_ENV in ("known", "unknown") else "unknown"
+    # true_id = TRUE_ID_ENV if gt_mode == "known" else ""
+    # log_enabled = True
+    # collect_start_t = time.time()
+
+    # if COLLECT_THRESH:
+    #     ensure_csv_header(THRESH_CSV_PATH)
+    #     print(f"[collect] Threshold dataset logging ON → {THRESH_CSV_PATH}")
+
+    ensure_lat_header(LAT_CSV_PATH)
+    print(f"[collect] Latency logging ON → {LAT_CSV_PATH}")
 
     # Unknown/enroll state
     enroll_prompt_sent = False
@@ -578,9 +702,15 @@ def run_face_loop():
             if not ret:
                 break
 
-            now = time.time()
+            now = time.perf_counter()
             if (now - last_detect_t) >= DETECT_PERIOD:
+                t0 = time.perf_counter()
                 last_faces = detector.detect(frame)
+                t1 = time.perf_counter()
+                log_lat(trial_id="frame", session_id=current_session_id or "",
+                        stage="local_face_detect", location="edge",
+                        duration_ms=(t1 - t0) * 1000.0,
+                        meta={"num_faces": len(last_faces)})
                 last_detect_t = now
 
             faces = last_faces
@@ -588,15 +718,58 @@ def run_face_loop():
             # --- Drain face cloud results ---
             while True:
                 try:
-                    sid, pid, dist, conf = out_q.get_nowait()
+                    sid, pid, dist, conf, tim= out_q.get_nowait()
                 except queue.Empty:
                     break
+
+                t_recv = time.perf_counter()
+                t_send = send_times.get(sid, None)
+
+                if t_send is not None:
+                    log_lat(trial_id=sid, session_id=sid,
+                            stage="pi_send_to_recv", location="hybrid",
+                            duration_ms=(t_recv - t_send) * 1000.0,
+                            meta={"pid": pid, "dist": dist, "conf": conf})
+                
+                # tim = {"align":..., "embed":..., "search":..., "total":...}
+                if isinstance(tim, dict) and tim:
+                    log_lat(sid, "", "recog_align_server",  "cloud", float(tim.get("align", 0.0)),
+                            meta={"pred_id": pid, "dist": dist, "conf": conf})
+                    log_lat(sid, "", "recog_embed_server",  "cloud", float(tim.get("embed", 0.0)),
+                            meta={"pred_id": pid, "dist": dist, "conf": conf})
+                    log_lat(sid, "", "recog_search_server", "cloud", float(tim.get("search", 0.0)),
+                            meta={"pred_id": pid, "dist": dist, "conf": conf})
+                    log_lat(sid, "", "recog_total_server", "cloud", float(tim.get("total", 0.0)),
+                            meta={"pred_id": pid, "dist": dist, "conf": conf})
 
                 if sid != current_session_id:
                     continue
 
                 pending_cloud = False
                 last_dist, last_conf = dist, conf
+
+                # ---- Threshold dataset logging (log raw server output) ----
+                # if COLLECT_THRESH and log_enabled:
+                #     ts_iso = datetime.utcnow().isoformat()
+
+                #     # Determine ground truth state
+                #     gt = gt_mode
+                #     tid = true_id if gt == "known" else ""
+
+                #     # Define correctness ONLY for known trials
+                #     correct = 1 if (gt == "known" and pid == tid) else 0
+
+                #     append_trial_row(THRESH_CSV_PATH, {
+                #         "ts_iso": ts_iso,
+                #         "session_id": sid,
+                #         "ground_truth": gt,
+                #         "true_id": tid,
+                #         "pred_id": pid,
+                #         "distance": dist,
+                #         "confidence": conf,
+                #         "correct": correct,
+                #         "face_present": 1,  # this callback only happens when you sent a face crop
+                #     })
 
                 stable_id, _ = id_smoother.update(pid, dist, conf)
 
@@ -613,7 +786,7 @@ def run_face_loop():
                     # Start/replace local mic session when stable user changes
                     if stable_id != last_session_user:
                         active_session, stop_event = stop_active_session(active_session, stop_event)
-                        active_session, stop_event = start_new_session_for_pid(stable_id)
+                        active_session, stop_event = start_new_session_for_pid(stable_id, t0_face_present, current_session_id)
                         last_session_user = stable_id
 
                     # Auto add “new view” (server-side) if match is plausible
@@ -677,6 +850,37 @@ def run_face_loop():
                     print("QA:", json.dumps(res.get("qa", []), indent=2))
                     write_doc_status(res.get("file", None))
                     overlay_owner = "doc"
+                
+                t_display = time.perf_counter()
+                t_press = doc_send_times.get(rid)
+                print("the doc id we are trying to get is: ", rid)
+                if t_press is not None:
+                    press_to_display_ms = (t_display - t_press) * 1000.0
+                tim = (res or {}).get("timing_ms", {})
+                dw = tim.get("detect_warp")
+                ocr = tim.get("ocr")
+                llm = tim.get("llm")
+                words = (res or {}).get("ocr_words")
+
+                ok = (res is not None) and (not res.get("error"))
+
+                # total (press → overlay updated)
+                log_lat(trial_id=rid, session_id="", stage="doc_total_press_to_display", location="hybrid",
+                        duration_ms=press_to_display_ms,
+                        meta={"ok": ok, "words": words})
+
+                # server-side stages (already measured on server)
+                if dw is not None:
+                    log_lat(trial_id=rid, session_id="", stage="doc_detect_warp", location="cloud",
+                            duration_ms=float(dw), meta={"ok": ok})
+
+                if ocr is not None:
+                    log_lat(trial_id=rid, session_id="", stage="doc_ocr", location="cloud",
+                            duration_ms=float(ocr), meta={"ok": ok, "words": words})
+
+                if llm is not None:
+                    log_lat(trial_id=rid, session_id="", stage="doc_llm", location="cloud",
+                            duration_ms=float(llm), meta={"ok": ok})
 
             # --- Main per-frame logic ---
             if faces:
@@ -705,6 +909,7 @@ def run_face_loop():
 
                 if current_session_id is None:
                     current_session_id = str(uuid.uuid4())
+                    t0_face_present = time.perf_counter()   # <-- THIS is “user entered frame”
                     pending_cloud = False
                     consecutive_unknown = 0
                     pending_unknown = False
@@ -739,6 +944,7 @@ def run_face_loop():
                     flush_queue(in_q)
                     try:
                         in_q.put_nowait((current_session_id, crop))
+                        send_times[current_session_id] = time.perf_counter()
                         pending_cloud = True
                         pending_cloud_since = time.time()
                     except queue.Full:
@@ -792,6 +998,11 @@ def run_face_loop():
                 # DOC CLOUD send (rate-limited, non-blocking)
                 # -----------------------
                 pass 
+
+            # if COLLECT_THRESH and COLLECT_SECS > 0:
+            #     if (time.time() - collect_start_t) > (WARMUP_SECS + COLLECT_SECS):
+            #         print("[collect] done")
+            #         break
                 
             # --- UI / key handling ---
             if SHOW_DEBUG_WINDOW:
@@ -826,7 +1037,7 @@ def run_face_loop():
 
                         # Immediately start a local mic session for the new user
                         active_session, stop_event = stop_active_session(active_session, stop_event)
-                        active_session, stop_event = start_new_session_for_pid(new_pid)
+                        active_session, stop_event = start_new_session_for_pid(stable_id, t0_face_present, current_session_id)
                         last_session_user = new_pid
 
                         # Make smoother latch quickly
@@ -863,6 +1074,9 @@ def run_face_loop():
 
                         doc_req_counter += 1
                         pending_doc_id = f"doc_{doc_req_counter}"
+
+                        t_press = time.perf_counter()
+                        doc_send_times[pending_doc_id] = t_press
 
                         flush_queue(doc_in_q)
 
