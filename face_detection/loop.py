@@ -102,7 +102,7 @@ AUTH_HEADERS = {"Authorization": f"Bearer {DEVICE_TOKEN}"}
 # -----------------------
 DOC_SERVER_URL = f"{RECOG_SERVER_BASE}/doc_process"
 DOC_SEND_INTERVAL_S = 2.0       # send at most every 2 seconds
-DOC_TIMEOUT_S = 12.0            # OCR+LLM may take time on server
+DOC_TIMEOUT_S = 20.0            # OCR+LLM may take time on server
 DOC_JPEG_QUALITY = 55
 DOC_MAX_EDGE = 720
 DOC_MIN_NO_FACE_S = 0.8         # wait this long after face disappears before sending docs

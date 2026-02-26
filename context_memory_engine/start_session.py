@@ -88,7 +88,7 @@ def _add_session(face_id, text):
     resp.raise_for_status()
     return resp.json()
 
-
+stt = init_stt_backend()    
 def start_session(face_id, stop_event, t0_face_present=None, session_id=None):
     """
     Records audio chunks until stop_event is set, runs VAD, transcribes all speech,
@@ -98,7 +98,6 @@ def start_session(face_id, stop_event, t0_face_present=None, session_id=None):
     _ensure_lat_header()
     trial_id = f"session_{face_id}_{int(time.time())}"
 
-    stt = init_stt_backend()
     print(f"=== Starting session for face_id={face_id} ===")
 
     vad = VADSegmenter(
