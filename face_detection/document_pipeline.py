@@ -46,7 +46,6 @@ import random
 
 import cv2
 import numpy as np
-from time import perf_counter
 
 from add_to_calendar.google_calendar import create_event
 from face_detection.utils import write_doc_status, write_qa_to_text_file, clear_enroll_prompt
@@ -1096,7 +1095,6 @@ class DocumentProcessor:
         Runs OCR + LLM synchronously and returns full result.
         """
 
-        # t0 = perf_counter()
         # quad = find_document_quad(
         #     frame,
         #     min_area_ratio=self.min_doc_area_ratio,
@@ -1110,7 +1108,6 @@ class DocumentProcessor:
         #     }
 
         # doc_img = four_point_warp(frame, quad)
-        t1 = perf_counter()  # detect+warp
 
         # TODO: add paper check?
 
@@ -1135,7 +1132,6 @@ class DocumentProcessor:
             }
 
         clean_text = _sanitize_ocr_text(text)
-        t2 = perf_counter()  # OCR
         if not clean_text:
             print("unreadble")
             return {
@@ -1152,7 +1148,6 @@ class DocumentProcessor:
             return {
                 "error": "LLM failed"
             }
-        t3 = perf_counter()  # LLM
 
         scheduled_events = []
         if self.auto_schedule and llm_result.get("events"):
@@ -1169,12 +1164,6 @@ class DocumentProcessor:
             "scheduled_events": scheduled_events,
             "llm_pending": False,
             "file": file_text,
-            "timing_ms": {
-                # "detect_warp": (t1-t0)*1000,
-                "ocr": (t2-t1)*1000,
-                "llm": (t3-t2)*1000,
-                },
-            "ocr_words": metrics["word_count"],
         }
 
 

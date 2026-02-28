@@ -8,7 +8,6 @@ import lmdb
 import numpy as np
 import hnswlib
 import onnxruntime as ort
-import time
 from PIL import Image
 from flask import Flask, request, g, jsonify
 
@@ -27,6 +26,7 @@ AUDIT_LOG_PATH = os.getenv("AUDIT_LOG_PATH", "audit.log")
 
 audit_logger = logging.getLogger("audit")
 audit_logger.setLevel(logging.INFO)
+audit_logger.propagate = False
 
 handler = RotatingFileHandler(AUDIT_LOG_PATH, maxBytes=10_000_000, backupCount=5)
 handler.setFormatter(logging.Formatter("%(message)s"))  # JSON per line
@@ -229,72 +229,35 @@ def recognize() -> Tuple[Dict[str, Any], int]:
     Input: multipart form with 'image' and optional fields 'session_id', 'device_id'
     Output JSON: {"person_id": "..."/"Unknown", "confidence": float, "distance": float}
     """
-    t0 = time.perf_counter()
-
     img = decode_image_from_request()
     if img is None:
         return {"error": "missing multipart field 'image'"}, 400
 
     face_112 = mtcnn_align_112(img)
-    t_align = time.perf_counter()
     if face_112 is None:
-        return {
-            "person_id": "Unknown",
-            "confidence": 0.0,
-            "distance": 1.0,
-            "timing_ms": {
-                "align": (t_align - t0) * 1000.0,
-                "total": (t_align - t0) * 1000.0,
-            },
-        }, 200
+        return {"person_id": "Unknown", "confidence": 0.0, "distance": 1.0}, 200
 
     emb = embed_face(face_112)
-    t_embed = time.perf_counter()
 
     res = query_embedding(emb, k=1)
-    t_search = time.perf_counter()
     if res is None:
-        return {
-            "person_id": "Unknown",
-            "confidence": 0.0,
-            "distance": 1.0,
-            "timing_ms": {
-                "align": (t_align - t0) * 1000.0,
-                "embed": (t_embed - t_align) * 1000.0,
-                "search": (t_search - t_embed) * 1000.0,
-                "total": (t_search - t0) * 1000.0,
-            },
-        }, 200
+        return {"person_id": "Unknown", "confidence": 0.0, "distance": 1.0}, 200
 
     person_id, dist = res
 
     # Convert distance to a confidence value
     # Tune ACCEPT_DISTANCE
     if person_id == "Unknown":
-        out_id = "Unknown"
-        conf = 0.0
-    else:
-        is_match = dist <= ACCEPT_DISTANCE
-        if not is_match:
-            out_id = "Unknown"
-            conf = 0.0
-        else:
-            out_id = person_id
-            conf = float(max(0.0, min(1.0, 1.0 - (dist / max(ACCEPT_DISTANCE, 1e-6)))))
+        return {"person_id": "Unknown", "confidence": 0.0, "distance": dist}, 200
 
-    t_end = time.perf_counter()
+    is_match = dist <= ACCEPT_DISTANCE
+    if not is_match:
+        return {"person_id": "Unknown", "confidence": 0.0, "distance": dist}, 200
 
-    return {
-        "person_id": out_id,
-        "confidence": conf,
-        "distance": float(dist),
-        "timing_ms": {
-            "align": (t_align - t0) * 1000.0,
-            "embed": (t_embed - t_align) * 1000.0,
-            "search": (t_search - t_embed) * 1000.0,
-            "total": (t_end - t0) * 1000.0,
-        },
-    }, 200
+    # Confidence heuristic: closer distance -> higher confidence
+    conf = float(max(0.0, min(1.0, 1.0 - (dist / max(ACCEPT_DISTANCE, 1e-6)))))
+    return {"person_id": person_id, "confidence": conf, "distance": dist}, 200
+
 
 @app.route("/enroll", methods=["POST"])
 @require_auth
