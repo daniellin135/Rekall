@@ -99,22 +99,22 @@ def start_session(face_id, stop_event):
         while not stop_event.is_set():
             chunk = _record_chunk()
             collected.append(chunk.reshape(-1))
-            print(f"[record] captured chunk #{len(collected)}")
+            # print(f"[record] captured chunk #{len(collected)}")
         # clear_context_to_overlay()
 
         if not collected:
-            print("[session] no audio captured.")
+            # print("[session] no audio captured.")
             # clear_context_to_overlay()
             return
 
         pcm = np.concatenate(collected).astype(np.int16)
-        print(f"[session] total duration {(pcm.shape[0] / RATE):.1f}s")
+        # print(f"[session] total duration {(pcm.shape[0] / RATE):.1f}s")
 
         speech_segments = vad.split_speech(pcm)
-        print(f"[vad] found {len(speech_segments)} speech segments")
+        # print(f"[vad] found {len(speech_segments)} speech segments")
 
         if not speech_segments:
-            print("[session] no speech detected; skipping STT/session update.")
+            # print("[session] no speech detected; skipping STT/session update.")
             # clear_context_to_overlay()
             return
 

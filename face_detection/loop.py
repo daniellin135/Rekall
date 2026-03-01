@@ -397,7 +397,7 @@ def doc_worker(stop_evt, in_q: queue.Queue, out_q: queue.Queue):
             # Print / write whatever the server put in "file"
             file_field = payload.get("file", None)
             if file_field is not None:
-                print("[doc][file]", file_field)
+                # print("[doc][file]", file_field)
                 write_doc_status(file_field)
 
             out_q.put((req_id, payload))
@@ -506,7 +506,7 @@ def start_new_session_for_pid(pid: str):
     stop_event = mp.Event()
     proc = mp.Process(target=start_session, args=(face_num, stop_event), daemon=True)
     proc.start()
-    print(f"[session] started for {pid} (face_id={face_num})")
+    # print(f"[session] started for {pid} (face_id={face_num})")
     return proc, stop_event
 
 
@@ -762,15 +762,15 @@ def run_face_loop():
                     continue
 
                 if isinstance(res, dict) and res.get("error"):
-                    print("[doc] error:", res["error"])
+                    # print("[doc] error:", res["error"])
                     write_doc_status(res["error"])
                 else:
-                    print("\n[doc-cloud] structured output")
+                    # print("\n[doc-cloud] structured output")
                     txt = res.get("text", "")
-                    if txt:
-                        print(txt[:800])
+                    # if txt:
+                    #     print(txt[:800])
                     print("Events:", json.dumps(res.get("structured_events", []), indent=2))
-                    print("QA:", json.dumps(res.get("qa", []), indent=2))
+                    # print("QA:", json.dumps(res.get("qa", []), indent=2))
                     write_doc_status(res.get("file", None))
                     overlay_owner = "doc"
 
@@ -913,9 +913,9 @@ def run_face_loop():
                 if pending_unknown and len(recent_crops) > 0:
                     best_crop = recent_crops[-1]
                     new_pid = enroll_on_server(best_crop, person_id=None, session_id=current_session_id)
-                    print(f"[enroll] face")
+                    # print(f"[enroll] face")
                     if new_pid:
-                        print(f"[enroll] enrolled as {new_pid}")
+                        # print(f"[enroll] enrolled as {new_pid}")
 
                         if enroll_prompt_sent:
                             clear_enroll_prompt()
@@ -938,7 +938,7 @@ def run_face_loop():
                 # Case 2: Manual document capture (NO FACE present)
                 elif not faces:
 
-                    print("[doc] manual capture triggered")
+                    # print("[doc] manual capture triggered")
 
                     sharpest = None
                     best_score = 0.0
@@ -960,7 +960,7 @@ def run_face_loop():
                     if sharpest is not None and not pending_doc:
                         write_doc_status("Processing document...")
                         overlay_owner = "doc"
-                        print("[doc] processing synchronously...")
+                        # print("[doc] processing synchronously...")
 
                         doc_req_counter += 1
                         pending_doc_id = f"doc_{doc_req_counter}"
@@ -970,7 +970,7 @@ def run_face_loop():
                         try:
                             doc_in_q.put_nowait((pending_doc_id, sharpest))
                             pending_doc = True
-                            print("[doc] queued to cloud worker")
+                            # print("[doc] queued to cloud worker")
                         except queue.Full:
                             pending_doc = False
                             pending_doc_id = None

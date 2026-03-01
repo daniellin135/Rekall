@@ -38,7 +38,7 @@ def atomic_text_write(path: str, text: str) -> None:
 def send_enroll_prompt() -> None:
     msg = "Would you like to enroll this unknown user? Press button if YES"
     atomic_text_write(text_path(), msg + "\n")
-    print(msg)
+    # print(msg)
 
 def clear_enroll_prompt() -> None:
     atomic_text_write(text_path(), "")

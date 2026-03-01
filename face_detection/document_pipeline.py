@@ -1020,9 +1020,9 @@ class DocumentProcessor:
             self._llm_failed = False
 
             # 🔍 DEBUG: print raw LLM JSON
-            print("\n================ LLM RAW RESPONSE ================\n")
-            print(json.dumps(res, indent=2))
-            print("\n==================================================\n")
+            # print("\n================ LLM RAW RESPONSE ================\n")
+            # print(json.dumps(res, indent=2))
+            # print("\n==================================================\n")
 
             if not isinstance(res, dict):
                 return None
@@ -1058,7 +1058,7 @@ class DocumentProcessor:
             print("[doc] face appeared -> resetting document state")
 
         # write_doc_status(" ")
-        print("clearing doc")
+        # print("clearing doc")
         self._locked_quad = None
         self._doc_present_count = 0
         self._doc_consumed = False
@@ -1126,25 +1126,25 @@ class DocumentProcessor:
             )
 
         if metrics.get("word_count", 0) < self.min_words:
-            print("no words")
+            # print("no words")
             return {
                 "error": "Text not clear enough."
             }
 
         clean_text = _sanitize_ocr_text(text)
         if not clean_text:
-            print("unreadble")
+            # print("unreadble")
             return {
                 "error": "No readable text found."
             }
 
         # Synchronous LLM call
-        print("trying llm")
+        # print("trying llm")
         try:
             llm_result = llm_extract_from_text(clean_text)
             print (llm_result)
         except Exception as e:
-            print("lllm fail")
+            # print("lllm fail")
             return {
                 "error": "LLM failed"
             }
