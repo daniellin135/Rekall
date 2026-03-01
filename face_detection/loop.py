@@ -402,7 +402,7 @@ def doc_worker(stop_evt, in_q: queue.Queue, out_q: queue.Queue):
 
             out_q.put((req_id, payload))
         except Exception as e:
-            out_q.put((req_id, {"error": f"doc_request_failed"}))
+            out_q.put((req_id, {"error": f"Document request failed, Please try again"}))
 
 # # DOCUMENT LOCAL TEST
 # from face_detection.document_pipeline import DocumentProcessor
@@ -853,18 +853,18 @@ def run_face_loop():
 
                     cv2.rectangle(frame, (x1, y1), (x2, y2), color, 2)
 
-                    font = cv2.FONT_HERSHEY_SIMPLEX
-                    scale = 0.7
-                    thickness = 2
-                    margin = 10
+                    # font = cv2.FONT_HERSHEY_SIMPLEX
+                    # scale = 0.7
+                    # thickness = 2
+                    # margin = 10
 
-                    (text_w, text_h), _ = cv2.getTextSize(label, font, scale, thickness)
+                    # (text_w, text_h), _ = cv2.getTextSize(label, font, scale, thickness)
 
-                    fx, fy = frame.shape[1], frame.shape[0]
-                    text_x = fx - text_w - margin
-                    text_y = margin + text_h
+                    # fx, fy = frame.shape[1], frame.shape[0]
+                    # text_x = fx - text_w - margin
+                    # text_y = margin + text_h
 
-                    cv2.putText(frame, label, (text_x, text_y), font, scale, color, thickness)
+                    # cv2.putText(frame, label, (text_x, text_y), font, scale, color, thickness)
 
             else:
                 no_face_count += 1
