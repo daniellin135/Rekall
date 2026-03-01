@@ -327,33 +327,27 @@ def doc_process():
             _DOC_PROC.on_face_present()
 
         return jsonify({
-            "text": "",
-            "questions": [],
-            "structured_events": [],
-            "qa": [],
-            "scheduled_events": [],
-            "llm_pending": False,
-            "file": None,
+            "text": "", "questions": [], "structured_events": [], 
+            "qa": [], "scheduled_events": [], "llm_pending": False, "file": None,
         }), 200
-    
 
+    # Ensure this happens BEFORE the lock or inside it, but it MUST happen
     img = decode_image_from_request()
     if img is None:
         return jsonify({"error": "missing image"}), 400
 
-    # NO reset
-    with _DOC_PROC_LOCK:
-        out = _DOC_PROC.process_document_pipeline(img)
+    try:
+        with _DOC_PROC_LOCK:
+            out = _DOC_PROC.process_document_pipeline(img)
+    except Exception as e:
+        print(f"Internal pipeline error: Please try again")
+        # If Paddle crashes, sometimes it leaves the engine in a bad state.
+        return jsonify({"error": "OCR Engine failure: Please try again"}), 500
 
     if out is None:
         return jsonify({
-            "text": "",
-            "questions": [],
-            "structured_events": [],
-            "qa": [],
-            "scheduled_events": [],
-            "llm_pending": True,
-            "file": None
+            "text": "", "questions": [], "structured_events": [],
+            "qa": [], "scheduled_events": [], "llm_pending": True, "file": None
         }), 200
 
     return jsonify(out), 200
