@@ -43,7 +43,7 @@ ACCEPT_T = 0.40   # distance <= accept
 REJECT_T = 0.50   # distance >= reject → definitely unknown
 
 # Faster voting
-VOTE_N = 5
+VOTE_N = 3
 VOTE_K = 2
 
 UNKNOWN_THRESHOLD = 5
