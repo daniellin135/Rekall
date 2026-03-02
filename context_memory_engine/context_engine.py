@@ -5,18 +5,18 @@ import json
 import sqlite3
 import re
 import threading
-from datetime import datetime, timezone
+from datetime import datetime
 from pathlib import Path
 from typing import Dict, Any, Union, List
+import os
 
 from context_memory_engine.constants import ISO_FMT, BUFFER_LIMIT, FILLER_WORDS, SQLITE_WAL
-from context_memory_engine.summarization_backend import summarise_text
-from context_memory_engine.extract import extract_tasks_events
+from context_memory_engine.summarization_backend import llm_extract_summary_tasks_events
 
 _sentence_end_re = re.compile(r"[.!?]\s*$")
 
 MAX_BULLETS = 40
-ADD_TRANSCRIPT_BULLETS = 6  
+
 
 def _sentence_split(txt: str) -> list[str]:
     txt = (txt or "").strip()
@@ -24,13 +24,15 @@ def _sentence_split(txt: str) -> list[str]:
         return []
     return [s.strip() for s in re.split(r"(?<=[.!?])\s+", txt) if s.strip()]
 
+
 def _bullet_norm(s: str) -> str:
     s = (s or "").strip().lower()
     s = s.replace("a.m.", "am").replace("p.m.", "pm")
     s = re.sub(r"\b(a\.m|p\.m)\b", lambda m: m.group(0).replace(".", ""), s)
-    s = re.sub(r"[^a-z0-9\s:]", "", s) 
+    s = re.sub(r"[^a-z0-9\s:]", "", s)
     s = re.sub(r"\s+", " ", s).strip()
     return s
+
 
 def _dedupe_bullets_keep_recent(bullets: list[str], keep_last: int = MAX_BULLETS) -> list[str]:
     seen = set()
@@ -46,6 +48,7 @@ def _dedupe_bullets_keep_recent(bullets: list[str], keep_last: int = MAX_BULLETS
             break
     return list(reversed(out))
 
+
 def _ensure_bullet_prefix(s: str) -> str:
     s = (s or "").strip()
     if not s:
@@ -53,6 +56,7 @@ def _ensure_bullet_prefix(s: str) -> str:
     if s.startswith("- "):
         return s
     return s
+
 
 def _normalize_text(txt: str) -> str:
     lines = [l.strip() for l in (txt or "").splitlines() if l.strip()]
@@ -98,18 +102,8 @@ def _parse_bullets(summary: str) -> list[str]:
     return out
 
 
-
 def _render_bullets(bullets: list[str]) -> str:
     return "\n".join(f"- {b.strip()}" for b in bullets if b and b.strip())
-
-
-def _bullet_norm(s: str) -> str:
-    s = (s or "").strip().lower()
-    s = s.replace("a.m.", "am").replace("p.m.", "pm")
-    s = re.sub(r"\b(a\.m|p\.m)\b", lambda m: m.group(0).replace(".", ""), s)
-    s = re.sub(r"[^a-z0-9\s:]", "", s)  
-    s = re.sub(r"\s+", " ", s).strip()
-    return s
 
 
 def _merge_bullets(existing: list[str], new: list[str], max_bullets: int = 40) -> list[str]:
@@ -130,24 +124,19 @@ def _merge_bullets(existing: list[str], new: list[str], max_bullets: int = 40) -
     return merged
 
 
-def _candidate_bullets_from_session(cleaned_transcript: str) -> list[str]:
+def _tz_name_from_now(now: datetime) -> str:
     """
-    Minimal bullet extraction without an LLM:
-    - Summarize transcript into 1–2 sentences (summarise_text)
-    - Split into sentences and convert into up to 5 bullets
+    Best-effort timezone name to use in prompts. If we can't infer, default.
     """
-    s = summarise_text(cleaned_transcript).strip()
-    if not s:
-        return []
-
-    parts = re.split(r"(?<=[.!?])\s+", s)
-    parts = [p.strip() for p in parts if p.strip()]
-
-    bullets = []
-    for p in parts[:5]:
-        # remove trailing punctuation repetition
-        bullets.append(p if p.endswith((".", "!", "?")) else p + ".")
-    return bullets
+    try:
+        # tzname might be like 'EST' or None; prompt accepts either but we want IANA-like when possible.
+        # If you set TZ in env, use that:
+        env_tz = (os.getenv("DOC_TZ", "") or "").strip()
+        if env_tz:
+            return env_tz
+    except Exception:
+        pass
+    return "America/Toronto"
 
 
 class ContextEngine:
@@ -226,37 +215,86 @@ class ContextEngine:
             )
             self.conn.commit()
 
-    def add_conversation_session(self, fid: Union[str, int], full_text: str):
+    def add_conversation_session(self, fid: Union[str, int], full_text: str) -> Dict[str, Any]:
         fid = str(fid)
         data = self._load_row(fid)
 
         cleaned = _remove_filler_words(_normalize_text(full_text))
         now = datetime.now().astimezone()
+        tz_name = os.getenv("DOC_TZ", "America/Toronto")
 
-        extraction = extract_tasks_events(cleaned, now=now)
+        # --- NEW: One LLM call for summary bullets + tasks + events
+        llm = llm_extract_summary_tasks_events(cleaned, now_local=now, tz_name=tz_name)
 
-        tasks = _dedupe_items(list(data["tasks_json"]) + extraction.tasks, key="text", keep_last=50)
-        events = _dedupe_items(list(data["events_json"]) + extraction.events, key="text", keep_last=50)
+        # Convert Gemini schema -> stored schema (keep backwards compatible keys used by overlay/calendar)
+        new_tasks: List[Dict[str, Any]] = []
+        for t in (llm.get("tasks") or []):
+            if not isinstance(t, dict):
+                continue
+            title = (t.get("title") or t.get("text") or t.get("name") or "").strip()
+            if not title:
+                continue
+            new_tasks.append(
+                {
+                    "text": title,  # legacy key
+                    "title": title,
+                    "due": t.get("due_iso") or t.get("due") or t.get("deadline"),
+                    "due_iso": t.get("due_iso"),
+                    "priority": t.get("priority"),
+                    "status": t.get("status"),
+                    "notes": t.get("notes"),
+                    "confidence": t.get("confidence"),
+                    "evidence": t.get("evidence"),
+                }
+            )
 
+        new_events: List[Dict[str, Any]] = []
+        for e in (llm.get("events") or []):
+            if not isinstance(e, dict):
+                continue
+            title = (e.get("title") or e.get("text") or e.get("name") or "").strip()
+            if not title:
+                continue
+            new_events.append(
+                {
+                    "text": title,  # legacy key
+                    "title": title,
+                    "datetime": e.get("start_iso") or e.get("when_iso") or e.get("datetime"),
+                    "start_iso": e.get("start_iso"),
+                    "end_iso": e.get("end_iso"),
+                    "location": e.get("location"),
+                    "description": e.get("description"),
+                    "confidence": e.get("confidence"),
+                    "evidence": e.get("evidence"),
+                }
+            )
+
+        # Merge + dedupe with existing
+        tasks = _dedupe_items(list(data["tasks_json"]) + new_tasks, key="text", keep_last=50)
+        events = _dedupe_items(list(data["events_json"]) + new_events, key="text", keep_last=50)
+
+        # Merge bullets into stored summary (your summary is bullet-rendered string)
         prev_bullets = _parse_bullets(data.get("summary", ""))
 
         prio_bullets: list[str] = []
-        for t in extraction.tasks:
+        for t in new_tasks:
             if t.get("text"):
                 prio_bullets.append(t["text"])
-        for e in extraction.events:
+        for e in new_events:
             if e.get("text"):
                 prio_bullets.append(_ensure_bullet_prefix(e["text"]))
 
-        new_bullets = [_ensure_bullet_prefix(b) for b in _candidate_bullets_from_session(cleaned)]
+        llm_bullets = [b for b in (llm.get("summary_bullets") or []) if isinstance(b, str) and b.strip()]
+        llm_bullets = [_ensure_bullet_prefix(b) for b in llm_bullets]
 
         merged_bullets = _merge_bullets(
             prev_bullets,
-            prio_bullets + new_bullets,
+            prio_bullets + llm_bullets,
             max_bullets=40,
         )
         new_summary = _render_bullets(merged_bullets)
 
+        # Save session text buffer
         sessions = list(data["sessions_json"])
         sessions.append({"ts": now.strftime(ISO_FMT), "text": cleaned})
         if BUFFER_LIMIT and len(sessions) > BUFFER_LIMIT:
