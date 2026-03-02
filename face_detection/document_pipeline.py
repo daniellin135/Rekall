@@ -85,7 +85,7 @@ def _init_paddle() -> Optional[Any]:
         _PADDLE_OCR = PaddleOCR(use_angle_cls=True, lang="en")
         return _PADDLE_OCR
     except Exception as e:
-        print(f"[doc] PaddleOCR init failed, will use tesseract. Reason: {e}")
+        print(f"OCR failed, please try again")
         _PADDLE_FAILED = True
         _PADDLE_OCR = None
         return None

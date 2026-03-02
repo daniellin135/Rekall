@@ -47,5 +47,5 @@ class CloudRecognizer:
             self._last_send_t = time.time()  # only throttle after the request finishes successfully
             return r.json()
         except Exception as e:
-            print(f"[cloud] recognize failed: {e}")
+            print(f"Recognize failed, please try again")
             return None

@@ -89,7 +89,7 @@ def context_to_overlay(ctx, print_recording):
         parts.extend(event_lines)
 
     if print_recording:
-        text = "Recording...\n -----------------------------\n"
+        text = "Recording...\n ----------------------\n"
     else:
         text = ""
     if parts:

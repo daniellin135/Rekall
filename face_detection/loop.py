@@ -34,7 +34,7 @@ from collections import deque
 from typing import Optional, Tuple
 import os
 import json
-
+import numpy as np
 
 # -----------------------
 # Thresholds + smoothing
@@ -50,7 +50,7 @@ UNKNOWN_THRESHOLD = 5
 MISSING_THRESHOLD = 4
 
 # Cloud request rate / encode
-SEND_INTERVAL_S = 0.30     # try 0.30; 0.25 if your server is fast
+SEND_INTERVAL_S = 0.2     # try 0.30; 0.25 if your server is fast
 CLOUD_TIMEOUT_S = 2.0
 JPEG_QUALITY = 65          # 60–70 is a good range
 
@@ -84,8 +84,8 @@ SHOW_DEBUG_WINDOW = True
 # WARMUP_SECS = float(os.getenv("REKALL_WARMUP_SECS", "2.0"))
 
 # Server endpoints
-RECOG_SERVER_BASE = "http://35.209.99.154:8000"
-# RECOG_SERVER_BASE = "http://127.0.0.1:8000"
+# RECOG_SERVER_BASE = "http://35.209.99.154:8000"
+RECOG_SERVER_BASE = "http://127.0.0.1:8000"
 
 # Server authentication
 DEVICE_TOKEN = os.environ["REKALL_DEVICE_TOKEN"]
@@ -193,7 +193,7 @@ def enroll_on_server(face_bgr, person_id: Optional[str] = None, session_id: Opti
         out = r.json()
         return out.get("person_id")
     except Exception as e:
-        print(f"[enroll] failed: {e}")
+        print(f"Enroll failed, please try again")
         return None
 
 
@@ -489,7 +489,11 @@ def start_new_session_for_pid(pid: str):
         print(f"[session] cannot parse face_id from '{pid}', not starting session.")
         return None, None
     
-    ctx = _get_context(face_num)
+    try:
+        ctx = _get_context(face_num)
+    except Exception as e:
+        print(f"Getting context failed, please try again")
+        return None, None
 
     has_any_context = bool(
         (ctx.get("summary") or "").strip()
@@ -509,6 +513,26 @@ def start_new_session_for_pid(pid: str):
     # print(f"[session] started for {pid} (face_id={face_num})")
     return proc, stop_event
 
+def wrap_text(text, font, font_scale, thickness, max_width):
+    words = text.split(" ")
+    lines = []
+    current_line = ""
+
+    for word in words:
+        test_line = current_line + (" " if current_line else "") + word
+        (w, h), _ = cv2.getTextSize(test_line, font, font_scale, thickness)
+
+        if w <= max_width:
+            current_line = test_line
+        else:
+            if current_line:
+                lines.append(current_line)
+            current_line = word
+
+    if current_line:
+        lines.append(current_line)
+
+    return lines
 
 # -----------------------
 # Main loop
@@ -644,11 +668,22 @@ def run_face_loop():
         flush_queue(doc_in_q)
         flush_queue(doc_out_q)
 
+    window_initialized = False
+
     try:
         while True:
             ret, frame = stream.read()
             if not ret:
                 break
+
+            if SHOW_DEBUG_WINDOW and not window_initialized:
+                cv2.namedWindow("Rekall View", cv2.WINDOW_NORMAL)
+                cv2.setWindowProperty(
+                    "Rekall View",
+                    cv2.WND_PROP_FULLSCREEN,
+                    cv2.WINDOW_FULLSCREEN
+                )
+                window_initialized = True
 
             now = time.perf_counter()
             if (now - last_detect_t) >= DETECT_PERIOD:
@@ -896,7 +931,64 @@ def run_face_loop():
                 
             # --- UI / key handling ---
             if SHOW_DEBUG_WINDOW:
-                cv2.imshow("Rekall View", frame)
+                target_w = 1280
+                target_h = 720
+
+                # Split ratio (30% notes, 70% camera)
+                notes_w = int(target_w * 0.3)
+                cam_w = target_w - notes_w
+                cam_h = target_h
+
+                # --- Resize camera ---
+                cam_frame = cv2.resize(frame, (cam_w, cam_h))
+
+                # --- Create BLACK notes panel ---
+                notes_panel = np.zeros((cam_h, notes_w, 3), dtype=np.uint8)
+
+                # --- Load notes file ---
+                try:
+                    with open("/Users/nehanmohammed/Desktop/text.txt", "r") as f:
+                        lines = f.readlines()
+                except:
+                    lines = ["No notes available"]
+
+                # --- Render white text ---
+                font = cv2.FONT_HERSHEY_SIMPLEX
+                font_scale = 0.55
+                thickness = 1
+                max_text_width = notes_w - 30  # padding
+
+                y = 40
+
+                for raw_line in lines:
+                    wrapped = wrap_text(raw_line.strip(), font, font_scale, thickness, max_text_width)
+
+                    for line in wrapped:
+                        cv2.putText(
+                            notes_panel,
+                            line,
+                            (15, y),
+                            font,
+                            font_scale,
+                            (255, 255, 255),
+                            thickness,
+                            cv2.LINE_AA
+                        )
+                        y += 28
+
+                        if y > cam_h - 20:
+                            break
+
+                    if y > cam_h - 20:
+                        break
+
+                # --- Optional: Divider line ---
+                cv2.line(notes_panel, (notes_w - 2, 0), (notes_w - 2, cam_h), (80, 80, 80), 2)
+
+                # --- Combine (NOTES LEFT, CAMERA RIGHT) ---
+                combined = np.hstack((notes_panel, cam_frame))
+
+                cv2.imshow("Rekall View", combined)
                 key = cv2.waitKey(10) & 0xFF
             else:
                 key = 0
@@ -927,7 +1019,7 @@ def run_face_loop():
 
                         # Immediately start a local mic session for the new user
                         active_session, stop_event = stop_active_session(active_session, stop_event)
-                        active_session, stop_event = start_new_session_for_pid(stable_id)
+                        active_session, stop_event = start_new_session_for_pid(new_pid)
                         last_session_user = new_pid
 
                         # Make smoother latch quickly
