@@ -505,7 +505,7 @@ def start_new_session_for_pid(pid: str):
     if has_any_context:
         context_to_overlay(ctx, False)
     else:
-        status_to_overlay("Recording...")
+        status_to_overlay("Starting session for user...")
 
     stop_event = mp.Event()
     proc = mp.Process(target=start_session, args=(face_num, stop_event), daemon=True)
