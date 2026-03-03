@@ -934,16 +934,14 @@ def run_face_loop():
                 target_w = 2560
                 target_h = 1440
 
-                # Split ratio (30% notes, 70% camera)
+                # Create full black canvas same size as window
+                canvas = np.zeros((target_h, target_w, 3), dtype=np.uint8)
+
+                # Notes panel = 30% of width
                 notes_w = int(target_w * 0.3)
                 cam_w = target_w - notes_w
                 cam_h = target_h
-
-                # --- Resize camera ---
-                cam_frame = cv2.resize(frame, (cam_w, cam_h))
-
-                # --- Create BLACK notes panel ---
-                notes_panel = np.zeros((cam_h, notes_w, 3), dtype=np.uint8)
+                notes_panel = canvas[:, :notes_w]  # left 30%
 
                 # --- Load notes file ---
                 try:
@@ -952,13 +950,13 @@ def run_face_loop():
                 except:
                     lines = ["No notes available"]
 
-                # --- Render white text ---
+                # Bigger text
                 font = cv2.FONT_HERSHEY_SIMPLEX
-                font_scale = 0.55
-                thickness = 1
-                max_text_width = notes_w - 30  # padding
+                font_scale = 1.0
+                thickness = 2
+                max_text_width = notes_w - 40
 
-                y = 40
+                y = 80
 
                 for raw_line in lines:
                     wrapped = wrap_text(raw_line.strip(), font, font_scale, thickness, max_text_width)
@@ -967,28 +965,25 @@ def run_face_loop():
                         cv2.putText(
                             notes_panel,
                             line,
-                            (15, y),
+                            (20, y),
                             font,
                             font_scale,
                             (255, 255, 255),
                             thickness,
                             cv2.LINE_AA
                         )
-                        y += 28
+                        y += 50
 
-                        if y > cam_h - 20:
+                        if y > cam_h - 40:
                             break
 
-                    if y > cam_h - 20:
+                    if y > cam_h - 40:
                         break
 
                 # --- Optional: Divider line ---
                 cv2.line(notes_panel, (notes_w - 2, 0), (notes_w - 2, cam_h), (80, 80, 80), 2)
 
-                # --- Combine (NOTES LEFT, CAMERA RIGHT) ---
-                combined = np.hstack((notes_panel, cam_frame))
-
-                cv2.imshow("Rekall View", combined)
+                cv2.imshow("Rekall View", canvas)
                 key = cv2.waitKey(10) & 0xFF
             else:
                 key = 0
