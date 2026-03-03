@@ -84,8 +84,8 @@ SHOW_DEBUG_WINDOW = True
 # WARMUP_SECS = float(os.getenv("REKALL_WARMUP_SECS", "2.0"))
 
 # Server endpoints
-# RECOG_SERVER_BASE = "http://35.209.99.154:8000"
-RECOG_SERVER_BASE = "http://127.0.0.1:8000"
+RECOG_SERVER_BASE = "http://35.209.99.154:8000"
+# RECOG_SERVER_BASE = "http://127.0.0.1:8000"
 
 # Server authentication
 DEVICE_TOKEN = os.environ["REKALL_DEVICE_TOKEN"]
@@ -931,8 +931,8 @@ def run_face_loop():
                 
             # --- UI / key handling ---
             if SHOW_DEBUG_WINDOW:
-                target_w = 1280
-                target_h = 720
+                target_w = 2560
+                target_h = 1440
 
                 # Split ratio (30% notes, 70% camera)
                 notes_w = int(target_w * 0.3)
@@ -947,7 +947,7 @@ def run_face_loop():
 
                 # --- Load notes file ---
                 try:
-                    with open("/Users/nehanmohammed/Desktop/text.txt", "r") as f:
+                    with open("/home/rekall/Desktop/text.txt", "r") as f:
                         lines = f.readlines()
                 except:
                     lines = ["No notes available"]
