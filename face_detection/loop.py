@@ -948,17 +948,18 @@ def run_face_loop():
                 # --- Load notes file ---
                 try:
                     with open("/home/rekall/Desktop/text.txt", "r") as f:
+                    # with open("/Users/nehanmohammed/Desktop/text.txt", "r") as f:
                         lines = f.readlines()
                 except:
                     lines = ["No notes available"]
 
                 # --- Render white text ---
                 font = cv2.FONT_HERSHEY_SIMPLEX
-                font_scale = 0.55
-                thickness = 1
-                max_text_width = notes_w - 30  # padding
+                font_scale = 1.4
+                thickness = 3
+                max_text_width = notes_w - 80  # more padding
 
-                y = 40
+                y = 120
 
                 for raw_line in lines:
                     wrapped = wrap_text(raw_line.strip(), font, font_scale, thickness, max_text_width)
@@ -967,19 +968,18 @@ def run_face_loop():
                         cv2.putText(
                             notes_panel,
                             line,
-                            (15, y),
+                            (60, y),
                             font,
                             font_scale,
                             (255, 255, 255),
                             thickness,
                             cv2.LINE_AA
                         )
-                        y += 28
+                        y += 80
 
-                        if y > cam_h - 20:
+                        if y > cam_h - 100:
                             break
-
-                    if y > cam_h - 20:
+                    if y > cam_h - 100:
                         break
 
                 # --- Optional: Divider line ---
