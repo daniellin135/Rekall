@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import hashlib
 from datetime import datetime, timedelta
 from typing import Any, Dict, Optional
 
@@ -9,6 +10,7 @@ from google.oauth2.credentials import Credentials
 from google_auth_oauthlib.flow import InstalledAppFlow
 from google.auth.transport.requests import Request
 from googleapiclient.discovery import build
+from googleapiclient.errors import HttpError
 
 SCOPES = ["https://www.googleapis.com/auth/calendar.events"]
 
@@ -54,6 +56,20 @@ def _make_event_body(text: str, when_iso: str) -> Dict[str, Any]:
     }
 
 
+def _make_event_id(text: str, when_iso: str) -> str:
+    """
+    Create a deterministic event ID from content + time.
+    Prevents duplicate inserts.
+
+    Google requires:
+    - lowercase letters
+    - digits
+    - max length 1024
+    """
+    base = f"{text.strip().lower()}_{when_iso}"
+    digest = hashlib.sha1(base.encode("utf-8")).hexdigest()
+    return digest[:32]
+
 def create_event(
     text: str,
     when_iso: str,
@@ -68,10 +84,21 @@ def create_event(
     service = build("calendar", "v3", credentials=creds)
 
     body = _make_event_body(text=text, when_iso=when_iso)
+    event_id = _make_event_id(text=text, when_iso=when_iso)
 
-    created = (
-        service.events()
-        .insert(calendarId=calendar_id, body=body)  # events.insert is the create call
-        .execute()
-    )
-    return created["id"]
+    body["id"] = event_id
+
+    try:
+        created = (
+            service.events()
+            .insert(calendarId=calendar_id, body=body)  # events.insert is the create call
+            .execute()
+        )
+        return created["id"]
+
+    except HttpError as e:
+        if e.resp.status == 409:
+            print("[calendar] event already exists — skipping duplicate")
+            return event_id
+        else:
+            raise
